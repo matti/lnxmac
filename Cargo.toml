@@ -1,0 +1,11 @@
+[package]
+name = "lnxmac"
+version = "0.1.0"
+edition = "2024"
+description = "macOS keyboard behavior for GNOME on Wayland (evdev + uinput)"
+repository = "https://github.com/matti/lnxmac"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"

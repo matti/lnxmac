@@ -1,0 +1,1367 @@
+//! Pure, deterministic macOS-on-Linux remapper state machine.
+//!
+//! Operates on raw Linux evdev key events `(code, value)` where `value` is:
+//! - `0`: release
+//! - `1`: press
+//! - `2`: repeat
+//!
+//! No I/O or syscalls here so every chord, modifier release order, repeat, and
+//! application context can be exhaustively unit-tested.
+
+use std::collections::HashMap;
+
+use crate::app::AppKind;
+use crate::keycode::*;
+
+/// An output key event to emit to uinput (followed by `SYN_REPORT` when `sync` is true).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyOut {
+    pub code: u16,
+    pub value: i32,
+    pub sync: bool,
+}
+
+impl KeyOut {
+    pub const fn press(code: u16) -> Self {
+        Self {
+            code,
+            value: 1,
+            sync: true,
+        }
+    }
+
+    pub const fn release(code: u16) -> Self {
+        Self {
+            code,
+            value: 0,
+            sync: true,
+        }
+    }
+
+    pub const fn repeat(code: u16) -> Self {
+        Self {
+            code,
+            value: 2,
+            sync: true,
+        }
+    }
+}
+
+/// Exact set of virtual modifier keys currently held on the uinput keyboard.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VirtMods {
+    pub lctrl: bool,
+    pub rctrl: bool,
+    pub lalt: bool,
+    pub ralt: bool,
+    pub lmeta: bool,
+    pub rmeta: bool,
+    pub lshift: bool,
+    pub rshift: bool,
+}
+
+impl VirtMods {
+    pub const EMPTY: Self = Self {
+        lctrl: false,
+        rctrl: false,
+        lalt: false,
+        ralt: false,
+        lmeta: false,
+        rmeta: false,
+        lshift: false,
+        rshift: false,
+    };
+
+    pub const fn ctrl() -> Self {
+        Self {
+            lctrl: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn ctrl_shift() -> Self {
+        Self {
+            lctrl: true,
+            lshift: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn alt() -> Self {
+        Self {
+            lalt: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn altgr() -> Self {
+        Self {
+            ralt: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn shift() -> Self {
+        Self {
+            lshift: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn super_key() -> Self {
+        Self {
+            lmeta: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn super_shift() -> Self {
+        Self {
+            lmeta: true,
+            lshift: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn ctrl_alt() -> Self {
+        Self {
+            lctrl: true,
+            lalt: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn ctrl_shift_alt() -> Self {
+        Self {
+            lctrl: true,
+            lshift: true,
+            lalt: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn ctrl_super() -> Self {
+        Self {
+            lctrl: true,
+            lmeta: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn ctrl_shift_super() -> Self {
+        Self {
+            lctrl: true,
+            lshift: true,
+            lmeta: true,
+            ..Self::EMPTY
+        }
+    }
+
+    pub const fn with_shift(mut self, lshift: bool, rshift: bool) -> Self {
+        self.lshift = lshift;
+        self.rshift = rshift;
+        self
+    }
+
+    pub const fn with_any_shift(mut self, shift: bool) -> Self {
+        if shift {
+            self.lshift = true;
+        }
+        self
+    }
+
+    fn as_pairs(self) -> [(u16, bool); 8] {
+        [
+            (KEY_LEFTCTRL, self.lctrl),
+            (KEY_RIGHTCTRL, self.rctrl),
+            (KEY_LEFTALT, self.lalt),
+            (KEY_RIGHTALT, self.ralt),
+            (KEY_LEFTMETA, self.lmeta),
+            (KEY_RIGHTMETA, self.rmeta),
+            (KEY_LEFTSHIFT, self.lshift),
+            (KEY_RIGHTSHIFT, self.rshift),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActiveKey {
+    Chord { mods: VirtMods, key: u16 },
+    Switcher { key: u16 },
+    Swallow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Action {
+    Chord { mods: VirtMods, key: u16 },
+    Sequence(&'static [(VirtMods, u16)]),
+    Switcher { key: u16 },
+    Swallow,
+}
+
+const SEQ_KILL_TO_LINE_START: &[(VirtMods, u16)] = &[
+    (VirtMods::shift(), KEY_HOME),
+    (VirtMods::EMPTY, KEY_BACKSPACE),
+];
+
+const SEQ_KILL_TO_LINE_END: &[(VirtMods, u16)] = &[
+    (VirtMods::shift(), KEY_END),
+    (VirtMods::EMPTY, KEY_BACKSPACE),
+];
+
+const SEQ_DELETE_TO_LINE_END: &[(VirtMods, u16)] =
+    &[(VirtMods::shift(), KEY_END), (VirtMods::EMPTY, KEY_DELETE)];
+
+/// Stateful evdev-to-uinput remapper.
+#[derive(Debug, Default)]
+pub struct Remapper {
+    // Physical modifier state
+    phys_lctrl: bool,
+    phys_rctrl: bool,
+    phys_lalt: bool,
+    phys_ralt: bool,
+    phys_lmeta: bool,
+    phys_rmeta: bool,
+    phys_lshift: bool,
+    phys_rshift: bool,
+
+    // Virtual modifier state currently pressed on uinput
+    virt: VirtMods,
+
+    // Special latched modes while a physical modifier stays held
+    switcher_active: bool,
+    copilot_active: bool,
+
+    // Active non-modifier physical keys -> what we emitted for them
+    active: HashMap<u16, ActiveKey>,
+}
+
+impl Remapper {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn phys_shift(&self) -> bool {
+        self.phys_lshift || self.phys_rshift
+    }
+
+    /// Resting virtual modifiers when no remapped chord is actively overriding them.
+    fn resting_mods(&self) -> VirtMods {
+        if self.copilot_active {
+            return VirtMods::super_key();
+        }
+        if self.switcher_active {
+            return VirtMods {
+                lalt: true,
+                lshift: self.phys_lshift,
+                rshift: self.phys_rshift,
+                ..VirtMods::EMPTY
+            };
+        }
+        VirtMods {
+            // LeftAlt (Cmd) holds virtual LeftCtrl at rest so Cmd+Click = Ctrl+Click
+            // and Cmd+Scroll = Ctrl+Scroll work everywhere automatically.
+            lctrl: self.phys_lctrl || self.phys_lalt,
+            rctrl: self.phys_rctrl,
+            // LeftMeta (Option) does NOT emit bare Alt or Super at rest, avoiding
+            // GNOME Overview pops and Firefox Alt-menu flickers.
+            lalt: false,
+            ralt: self.phys_ralt,
+            lmeta: false,
+            rmeta: self.phys_rmeta,
+            lshift: self.phys_lshift,
+            rshift: self.phys_rshift,
+        }
+    }
+
+    fn sync_mods(&mut self, target: VirtMods, out: &mut Vec<KeyOut>) {
+        let cur = self.virt.as_pairs();
+        let next = target.as_pairs();
+
+        // Release unwanted modifiers first so apps never see transient illegal combos.
+        let mut changed = false;
+        for i in 0..cur.len() {
+            if cur[i].1 && !next[i].1 {
+                out.push(KeyOut {
+                    code: cur[i].0,
+                    value: 0,
+                    sync: false,
+                });
+                changed = true;
+            }
+        }
+        for i in 0..cur.len() {
+            if !cur[i].1 && next[i].1 {
+                out.push(KeyOut {
+                    code: cur[i].0,
+                    value: 1,
+                    sync: false,
+                });
+                changed = true;
+            }
+        }
+        if changed {
+            if let Some(last) = out.last_mut() {
+                last.sync = true;
+            }
+            self.virt = target;
+        }
+    }
+
+    /// Release every currently pressed virtual key and modifier (used on shutdown).
+    pub fn release_all(&mut self) -> Vec<KeyOut> {
+        let mut out = Vec::new();
+        let keys: Vec<ActiveKey> = self.active.drain().map(|(_, v)| v).collect();
+        for ak in keys {
+            match ak {
+                ActiveKey::Chord { key, .. } | ActiveKey::Switcher { key } => {
+                    out.push(KeyOut::release(key));
+                }
+                ActiveKey::Swallow => {}
+            }
+        }
+        self.phys_lctrl = false;
+        self.phys_rctrl = false;
+        self.phys_lalt = false;
+        self.phys_ralt = false;
+        self.phys_lmeta = false;
+        self.phys_rmeta = false;
+        self.phys_lshift = false;
+        self.phys_rshift = false;
+        self.switcher_active = false;
+        self.copilot_active = false;
+        self.sync_mods(VirtMods::EMPTY, &mut out);
+        out
+    }
+
+    /// Process one raw evdev `EV_KEY` event and return virtual uinput events to emit.
+    pub fn handle_key(&mut self, app: AppKind, code: u16, value: i32) -> Vec<KeyOut> {
+        let mut out = Vec::new();
+
+        // Handle physical modifier transitions first.
+        if self.is_modifier(code) {
+            self.handle_modifier(code, value, &mut out);
+            return out;
+        }
+
+        match value {
+            1 => self.handle_key_press(app, code, &mut out),
+            2 => self.handle_key_repeat(code, &mut out),
+            0 => self.handle_key_release(code, &mut out),
+            _ => {}
+        }
+
+        out
+    }
+
+    fn is_modifier(&self, code: u16) -> bool {
+        matches!(
+            code,
+            KEY_LEFTCTRL
+                | KEY_RIGHTCTRL
+                | KEY_LEFTALT
+                | KEY_RIGHTALT
+                | KEY_LEFTMETA
+                | KEY_RIGHTMETA
+                | KEY_LEFTSHIFT
+                | KEY_RIGHTSHIFT
+        )
+    }
+
+    fn handle_modifier(&mut self, code: u16, value: i32, out: &mut Vec<KeyOut>) {
+        // Ignore auto-repeat on modifier keys.
+        if value == 2 {
+            return;
+        }
+        let down = value != 0;
+        match code {
+            KEY_LEFTCTRL => self.phys_lctrl = down,
+            KEY_RIGHTCTRL => self.phys_rctrl = down,
+            KEY_LEFTALT => {
+                self.phys_lalt = down;
+                if !down {
+                    self.switcher_active = false;
+                }
+            }
+            KEY_RIGHTALT => self.phys_ralt = down,
+            KEY_LEFTMETA => self.phys_lmeta = down,
+            KEY_RIGHTMETA => self.phys_rmeta = down,
+            KEY_LEFTSHIFT => self.phys_lshift = down,
+            KEY_RIGHTSHIFT => self.phys_rshift = down,
+            _ => return,
+        }
+
+        if self.copilot_active
+            && !self.phys_lmeta
+            && !self.phys_rmeta
+            && !self.phys_lshift
+            && !self.phys_rshift
+        {
+            self.copilot_active = false;
+        }
+
+        let target = self.resting_mods();
+        self.sync_mods(target, out);
+    }
+
+    fn handle_key_press(&mut self, app: AppKind, code: u16, out: &mut Vec<KeyOut>) {
+        // Copilot key: firmware sends (LWin+LShift+F23) or (RWin+RShift+F23).
+        if code == KEY_F23
+            && ((self.phys_lmeta && self.phys_lshift) || (self.phys_rmeta && self.phys_rshift))
+        {
+            self.copilot_active = true;
+            let target = self.resting_mods();
+            self.sync_mods(target, out);
+            self.active.insert(code, ActiveKey::Swallow);
+            return;
+        }
+
+        let action = self.resolve_action(app, code);
+        match action {
+            Action::Chord { mods, key } => {
+                self.sync_mods(mods, out);
+                out.push(KeyOut::press(key));
+                self.active.insert(code, ActiveKey::Chord { mods, key });
+            }
+            Action::Sequence(steps) => {
+                for &(step_mods, step_key) in steps {
+                    self.sync_mods(step_mods, out);
+                    out.push(KeyOut::press(step_key));
+                    out.push(KeyOut::release(step_key));
+                }
+                let rest = self.resting_mods();
+                self.sync_mods(rest, out);
+                self.active.insert(code, ActiveKey::Swallow);
+            }
+            Action::Switcher { key } => {
+                self.switcher_active = true;
+                let target = self.resting_mods();
+                self.sync_mods(target, out);
+                out.push(KeyOut::press(key));
+                self.active.insert(code, ActiveKey::Switcher { key });
+            }
+            Action::Swallow => {
+                self.active.insert(code, ActiveKey::Swallow);
+            }
+        }
+    }
+
+    fn handle_key_repeat(&mut self, code: u16, out: &mut Vec<KeyOut>) {
+        let Some(ak) = self.active.get(&code).cloned() else {
+            return;
+        };
+        match ak {
+            ActiveKey::Chord { mods, key } => {
+                self.sync_mods(mods, out);
+                out.push(KeyOut::repeat(key));
+            }
+            ActiveKey::Switcher { key } => {
+                let target = self.resting_mods();
+                self.sync_mods(target, out);
+                out.push(KeyOut::repeat(key));
+            }
+            ActiveKey::Swallow => {}
+        }
+    }
+
+    fn handle_key_release(&mut self, code: u16, out: &mut Vec<KeyOut>) {
+        let Some(ak) = self.active.remove(&code) else {
+            return;
+        };
+        match ak {
+            ActiveKey::Chord { key, .. } => {
+                out.push(KeyOut::release(key));
+                let rest = self.resting_mods();
+                self.sync_mods(rest, out);
+            }
+            ActiveKey::Switcher { key } => {
+                out.push(KeyOut::release(key));
+                // Keep switcher_active until LeftAlt is released.
+            }
+            ActiveKey::Swallow => {}
+        }
+    }
+
+    fn resolve_action(&self, app: AppKind, code: u16) -> Action {
+        let shift = self.phys_shift();
+
+        // While Cmd+Tab / Cmd+Above_Tab switcher is open, pass navigation keys with Alt held.
+        if self.switcher_active {
+            return Action::Switcher { key: code };
+        }
+
+        // AltGr (RightAlt) is always passed straight through for Finnish PC layout.
+        if self.phys_ralt {
+            return Action::Chord {
+                mods: self.resting_mods(),
+                key: code,
+            };
+        }
+
+        // Option + Cmd (LeftMeta + LeftAlt) combos (DevTools, browser tab nav, Kukka pane nav).
+        if self.phys_lmeta && self.phys_lalt && !self.phys_lctrl {
+            return self.resolve_opt_cmd(app, code, shift);
+        }
+
+        // Ctrl + Cmd (LeftCtrl + LeftAlt) combos in Kukka (pane resize, equalize, fullscreen).
+        if self.phys_lctrl && self.phys_lalt && !self.phys_lmeta && app == AppKind::Kukka {
+            return self.resolve_ctrl_cmd_kukka(code, shift);
+        }
+
+        // Cmd (LeftAlt) combos.
+        if self.phys_lalt && !self.phys_lctrl && !self.phys_lmeta {
+            return self.resolve_cmd(app, code, shift);
+        }
+
+        // Physical Control (LeftCtrl) combos.
+        if self.phys_lctrl && !self.phys_lalt && !self.phys_lmeta {
+            return self.resolve_ctrl(app, code, shift);
+        }
+
+        // Option (LeftMeta) combos.
+        if self.phys_lmeta && !self.phys_lalt && !self.phys_lctrl {
+            return self.resolve_option(app, code, shift);
+        }
+
+        // Default: pass through with resting modifiers (plain typing, Shift, CapsLock/Hyper, etc.).
+        Action::Chord {
+            mods: self.resting_mods(),
+            key: code,
+        }
+    }
+
+    fn resolve_opt_cmd(&self, app: AppKind, code: u16, shift: bool) -> Action {
+        if app == AppKind::Kukka {
+            return self.resolve_opt_cmd_kukka(code, shift);
+        }
+
+        match code {
+            // DevTools / Console / Inspector (macOS Opt+Cmd+I/J/C -> Ctrl+Shift+I/J/C)
+            KEY_I => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_I,
+            },
+            KEY_J => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_J,
+            },
+            KEY_C => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_C,
+            },
+            // Find and Replace (macOS Opt+Cmd+F -> Ctrl+H)
+            KEY_F => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_H,
+            },
+            // Previous / Next tab (macOS Opt+Cmd+Left/Right -> Ctrl+PageUp/PageDown)
+            KEY_LEFT => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEUP,
+            },
+            KEY_RIGHT => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEDOWN,
+            },
+            // Fallback: Ctrl+Alt+key (preserves Shift if held)
+            _ => Action::Chord {
+                mods: VirtMods {
+                    lctrl: true,
+                    lalt: true,
+                    lshift: self.phys_lshift,
+                    rshift: self.phys_rshift,
+                    ..VirtMods::EMPTY
+                },
+                key: code,
+            },
+        }
+    }
+
+    fn resolve_opt_cmd_kukka(&self, code: u16, shift: bool) -> Action {
+        match code {
+            // Directional pane focus (iTerm2 Cmd+Opt+Arrows; GNOME steals Ctrl+Alt+Arrows)
+            KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if !shift => Action::Chord {
+                mods: VirtMods::ctrl_shift_super(),
+                key: code,
+            },
+            // Close window (iTerm2 Cmd+Opt+W)
+            KEY_W if !shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_Q,
+            },
+            // Pin pane (kukka Cmd+Opt+P)
+            KEY_P if !shift => Action::Chord {
+                mods: VirtMods::ctrl_shift_alt(),
+                key: KEY_P,
+            },
+            // Open config file (kukka Cmd+Opt+,)
+            KEY_COMMA if !shift => Action::Chord {
+                mods: VirtMods::ctrl_alt(),
+                key: KEY_COMMA,
+            },
+            // Finnish Mac Cmd+[ / Cmd+] (Cmd+Opt+8 / Cmd+Opt+9) -> previous / next pane
+            KEY_8 if !shift => Action::Chord {
+                mods: VirtMods::ctrl_alt(),
+                key: KEY_8,
+            },
+            KEY_9 if !shift => Action::Chord {
+                mods: VirtMods::ctrl_alt(),
+                key: KEY_9,
+            },
+            // Finnish Mac Cmd+Shift+[ / Cmd+Shift+] (Cmd+Opt+Shift+8 / 9) -> previous / next tab
+            KEY_8 if shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEUP,
+            },
+            KEY_9 if shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEDOWN,
+            },
+            _ => Action::Swallow,
+        }
+    }
+
+    fn resolve_ctrl_cmd_kukka(&self, code: u16, shift: bool) -> Action {
+        match code {
+            // Resize pane (iTerm2 Cmd+Ctrl+Arrows -> kukka LINUX_DEFAULTS Ctrl+Super+Arrows)
+            KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if !shift => Action::Chord {
+                mods: VirtMods::ctrl_super(),
+                key: code,
+            },
+            // Equalize panes (Cmd+Ctrl+= on US, Cmd+Ctrl+Shift+0 or Cmd+Ctrl++ on Finnish ISO)
+            KEY_EQUAL | KEY_MINUS => Action::Chord {
+                mods: VirtMods::ctrl_super(),
+                key: KEY_0,
+            },
+            KEY_0 if shift => Action::Chord {
+                mods: VirtMods::ctrl_super(),
+                key: KEY_0,
+            },
+            // Toggle fullscreen (macOS Cmd+Ctrl+F -> F11)
+            KEY_F if !shift => Action::Chord {
+                mods: VirtMods::EMPTY,
+                key: KEY_F11,
+            },
+            _ => Action::Swallow,
+        }
+    }
+
+    fn resolve_cmd(&self, app: AppKind, code: u16, shift: bool) -> Action {
+        // System / GNOME shortcuts that work identically everywhere (including terminals).
+        match code {
+            KEY_TAB | KEY_GRAVE => return Action::Switcher { key: code },
+            KEY_SPACE if !shift => {
+                // Petlauncher is bound to <Alt>space on GNOME.
+                return Action::Chord {
+                    mods: VirtMods::alt(),
+                    key: KEY_SPACE,
+                };
+            }
+            KEY_H | KEY_M if !shift => {
+                // Hide / minimize window (GNOME minimize = <Super>h).
+                return Action::Chord {
+                    mods: VirtMods::super_key(),
+                    key: KEY_H,
+                };
+            }
+            // macOS screenshots: Cmd+Shift+4 -> Print (interactive UI), Cmd+Shift+3 -> Shift+Print
+            KEY_4 if shift => {
+                return Action::Chord {
+                    mods: VirtMods::EMPTY,
+                    key: KEY_SYSRQ,
+                };
+            }
+            KEY_3 if shift => {
+                return Action::Chord {
+                    mods: VirtMods::shift(),
+                    key: KEY_SYSRQ,
+                };
+            }
+            _ => {}
+        }
+
+        if app == AppKind::Kukka {
+            return self.resolve_cmd_kukka(code, shift);
+        }
+
+        if app.is_terminal() {
+            return self.resolve_cmd_terminal(code, shift);
+        }
+
+        // GUI / Firefox / Emacs:
+        match code {
+            // Line / document navigation
+            KEY_LEFT => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_HOME,
+            },
+            KEY_RIGHT => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_END,
+            },
+            KEY_UP => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_HOME,
+            },
+            KEY_DOWN => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_END,
+            },
+            // Line deletion
+            KEY_BACKSPACE if !shift => Action::Sequence(SEQ_KILL_TO_LINE_START),
+            KEY_DELETE if !shift => Action::Sequence(SEQ_DELETE_TO_LINE_END),
+            // Tab switching: Firefox on Linux uses Alt+1..9; Chrome/VS Code use Ctrl+1..9.
+            c if !shift && is_digit_1_to_9(c) && app == AppKind::Firefox => Action::Chord {
+                mods: VirtMods::alt(),
+                key: c,
+            },
+            // All other Cmd+key -> Ctrl+[Shift]+key (C, V, X, A, Z, S, F, T, W, Q, L, R, N, P, O, K, etc.)
+            _ => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: code,
+            },
+        }
+    }
+
+    fn resolve_cmd_kukka(&self, code: u16, shift: bool) -> Action {
+        match code {
+            // Splits (iTerm2 Cmd+D / Cmd+Shift+D -> kukka LINUX_DEFAULTS Super+D / Super+Shift+D)
+            KEY_D if !shift => Action::Chord {
+                mods: VirtMods::super_key(),
+                key: KEY_D,
+            },
+            KEY_D if shift => Action::Chord {
+                mods: VirtMods::super_shift(),
+                key: KEY_D,
+            },
+            // Windows, tabs, panes, clipboard, find, clear scrollback -> Ctrl+Shift+<key>
+            KEY_N | KEY_T | KEY_W | KEY_C | KEY_V | KEY_A | KEY_F | KEY_K if !shift => {
+                Action::Chord {
+                    mods: VirtMods::ctrl_shift(),
+                    key: code,
+                }
+            }
+            // Quit (Cmd+Q -> Super+Q in kukka config)
+            KEY_Q if !shift => Action::Chord {
+                mods: VirtMods::super_key(),
+                key: KEY_Q,
+            },
+            // Cmd+Shift+<key> actions bound in kukka config (no Linux default)
+            KEY_T | KEY_W | KEY_A | KEY_E if shift => Action::Chord {
+                mods: VirtMods::super_shift(),
+                key: code,
+            },
+            // Tab switching & moving (iTerm2 Cmd+Left/Right, Cmd+Shift+Left/Right)
+            KEY_LEFT if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEUP,
+            },
+            KEY_RIGHT if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEDOWN,
+            },
+            KEY_LEFT if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_PAGEUP,
+            },
+            KEY_RIGHT if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_PAGEDOWN,
+            },
+            // US layout Cmd+[ / Cmd+] (focus prev/next pane) and Cmd+Shift+[ / ] (prev/next tab)
+            KEY_LEFTBRACE if !shift => Action::Chord {
+                mods: VirtMods::ctrl_alt(),
+                key: KEY_8,
+            },
+            KEY_RIGHTBRACE if !shift => Action::Chord {
+                mods: VirtMods::ctrl_alt(),
+                key: KEY_9,
+            },
+            KEY_LEFTBRACE if shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEUP,
+            },
+            KEY_RIGHTBRACE if shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_PAGEDOWN,
+            },
+            // Select tab 1..8 and last tab (Cmd+9)
+            c if !shift && is_digit_1_to_9(c) => Action::Chord {
+                mods: VirtMods::alt(),
+                key: c,
+            },
+            // Pane zoom (Cmd+Shift+Enter) and fullscreen (Cmd+Enter)
+            KEY_ENTER if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_ENTER,
+            },
+            KEY_ENTER if !shift => Action::Chord {
+                mods: VirtMods::EMPTY,
+                key: KEY_F11,
+            },
+            // Copy mode (Cmd+Shift+C -> Ctrl+Shift+Space)
+            KEY_C if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_SPACE,
+            },
+            // Find next / previous (Cmd+G / Cmd+Shift+G -> F3 / Shift+F3)
+            KEY_G if !shift => Action::Chord {
+                mods: VirtMods::EMPTY,
+                key: KEY_F3,
+            },
+            KEY_G if shift => Action::Chord {
+                mods: VirtMods::shift(),
+                key: KEY_F3,
+            },
+            // Find globally (Cmd+Shift+F -> Ctrl+Shift+Alt+F)
+            KEY_F if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift_alt(),
+                key: KEY_F,
+            },
+            // Broadcast toggle / chooser (Cmd+Shift+I) and command palette (Cmd+Shift+P)
+            KEY_I | KEY_P if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: code,
+            },
+            // Scroll line up / down (Cmd+Up / Cmd+Down) and jump prompt (Cmd+Shift+Up / Down)
+            KEY_UP | KEY_DOWN if !shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: code,
+            },
+            KEY_UP if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_Z,
+            },
+            KEY_DOWN if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_X,
+            },
+            // Scroll page / top / bottom
+            KEY_PAGEUP | KEY_PAGEDOWN if !shift => Action::Chord {
+                mods: VirtMods::shift(),
+                key: code,
+            },
+            KEY_HOME | KEY_END if !shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: code,
+            },
+            // Font zoom (+ is KEY_MINUS on Finnish ISO, - is KEY_SLASH, 0 is KEY_0; = on US)
+            KEY_MINUS | KEY_SLASH | KEY_0 if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: code,
+            },
+            KEY_EQUAL => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_EQUAL,
+            },
+            // Preferences (Cmd+,) and Reload config (Cmd+Shift+,)
+            KEY_COMMA if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_COMMA,
+            },
+            KEY_COMMA if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_COMMA,
+            },
+            // Keyboard shortcuts (Finnish Cmd+/ = Cmd+Shift+7 -> Ctrl+Shift+7)
+            KEY_7 if shift => Action::Chord {
+                mods: VirtMods::ctrl_shift(),
+                key: KEY_7,
+            },
+            // Swallow unmapped Cmd+<key> so accidental chords never leak to the shell.
+            _ => Action::Swallow,
+        }
+    }
+
+    fn resolve_cmd_terminal(&self, code: u16, shift: bool) -> Action {
+        match code {
+            // Clipboard & terminal tab/window/search/select actions -> Ctrl+Shift+<key>
+            KEY_C | KEY_V | KEY_X | KEY_T | KEY_W | KEY_N | KEY_Q | KEY_F | KEY_A if !shift => {
+                Action::Chord {
+                    mods: VirtMods::ctrl_shift(),
+                    key: code,
+                }
+            }
+            // Cmd+K clears terminal screen (Ctrl+L in bash/zsh/fish)
+            KEY_K if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_L,
+            },
+            // Tab switching in Ptyxis: <alt>1..9
+            c if !shift && is_digit_1_to_9(c) => Action::Chord {
+                mods: VirtMods::alt(),
+                key: c,
+            },
+            // Zoom (+ is KEY_MINUS on Finnish ISO, - is KEY_SLASH, 0 is KEY_0) + Preferences
+            KEY_MINUS | KEY_EQUAL | KEY_SLASH | KEY_0 | KEY_COMMA => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: code,
+            },
+            // Swallow unmapped Cmd+<key> in terminals so accidental Cmd+D never sends Ctrl+D (EOF)
+            // and accidental Cmd+Z never suspends a foreground job.
+            _ => Action::Swallow,
+        }
+    }
+
+    fn resolve_ctrl(&self, app: AppKind, code: u16, shift: bool) -> Action {
+        // In terminals and Emacs, physical Ctrl passes straight through untouched.
+        if app.passthrough_ctrl() {
+            return Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: code,
+            };
+        }
+
+        // macOS Cocoa / Emacs text editing in GUI apps (Firefox URL bar, text inputs, editors, etc.)
+        match code {
+            KEY_A => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_HOME,
+            },
+            KEY_E => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_END,
+            },
+            KEY_B => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_LEFT,
+            },
+            KEY_F => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_RIGHT,
+            },
+            KEY_P => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_UP,
+            },
+            KEY_N => Action::Chord {
+                mods: VirtMods::EMPTY.with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_DOWN,
+            },
+            KEY_D if !shift => Action::Chord {
+                mods: VirtMods::EMPTY,
+                key: KEY_DELETE,
+            },
+            KEY_H if !shift => Action::Chord {
+                mods: VirtMods::EMPTY,
+                key: KEY_BACKSPACE,
+            },
+            KEY_K if !shift => Action::Sequence(SEQ_KILL_TO_LINE_END),
+            KEY_U if !shift => Action::Sequence(SEQ_KILL_TO_LINE_START),
+            KEY_W if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_BACKSPACE,
+            },
+            // Other Ctrl combos (Ctrl+Tab, Ctrl+PageUp/Down, Ctrl+Space, etc.) pass through.
+            _ => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: code,
+            },
+        }
+    }
+
+    fn resolve_option(&self, app: AppKind, code: u16, shift: bool) -> Action {
+        // Mac Finnish Option special characters (available in both GUI and Terminal,
+        // alongside untouched PC AltGr!).
+        if let Some(action) = self.resolve_finnish_option_char(code, shift) {
+            return action;
+        }
+
+        if app.is_terminal() {
+            return match code {
+                // Readline / Zsh / Fish word movement & deletion
+                KEY_LEFT if !shift => Action::Chord {
+                    mods: VirtMods::alt(),
+                    key: KEY_B,
+                },
+                KEY_RIGHT if !shift => Action::Chord {
+                    mods: VirtMods::alt(),
+                    key: KEY_F,
+                },
+                KEY_BACKSPACE if !shift => Action::Chord {
+                    mods: VirtMods::alt(),
+                    key: KEY_BACKSPACE,
+                },
+                // Any other Option+<key> in terminal acts as real Linux Alt (Alt+d, Alt+., etc.)
+                _ => Action::Chord {
+                    mods: VirtMods::alt().with_shift(self.phys_lshift, self.phys_rshift),
+                    key: code,
+                },
+            };
+        }
+
+        // GUI / Firefox / Emacs: macOS Option word navigation & deletion, plus real Linux Alt fallback.
+        match code {
+            KEY_LEFT => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_LEFT,
+            },
+            KEY_RIGHT => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: KEY_RIGHT,
+            },
+            KEY_BACKSPACE if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_BACKSPACE,
+            },
+            KEY_DELETE if !shift => Action::Chord {
+                mods: VirtMods::ctrl(),
+                key: KEY_DELETE,
+            },
+            // Real Linux Alt fallback (Alt+F4, Alt+Enter, Alt+F2, Alt+F10, app menus, etc.)
+            _ => Action::Chord {
+                mods: VirtMods::alt().with_shift(self.phys_lshift, self.phys_rshift),
+                key: code,
+            },
+        }
+    }
+
+    /// Mac Finnish Option character layer mapped onto Finnish XKB (`fi`) AltGr positions.
+    fn resolve_finnish_option_char(&self, code: u16, shift: bool) -> Option<Action> {
+        let (mods, key) = match (code, shift) {
+            (KEY_2, false) => (VirtMods::altgr(), KEY_2),     // @
+            (KEY_3, false) => (VirtMods::altgr(), KEY_3),     // £
+            (KEY_4, false) => (VirtMods::altgr(), KEY_4),     // $
+            (KEY_E, false) => (VirtMods::altgr(), KEY_E),     // €
+            (KEY_7, false) => (VirtMods::altgr(), KEY_102ND), // |
+            (KEY_7, true) => (VirtMods::altgr(), KEY_MINUS),  // \ (Finnish <AE11>)
+            (KEY_8, false) => (VirtMods::altgr(), KEY_8),     // [
+            (KEY_9, false) => (VirtMods::altgr(), KEY_9),     // ]
+            (KEY_8, true) => (VirtMods::altgr(), KEY_7),      // {
+            (KEY_9, true) => (VirtMods::altgr(), KEY_0),      // }
+            (KEY_RIGHTBRACE, false) => (VirtMods::altgr(), KEY_RIGHTBRACE), // ~ (dead tilde)
+            (KEY_SLASH, false) => (VirtMods::altgr(), KEY_SLASH), // en dash
+            (KEY_SLASH, true) => (VirtMods::altgr().with_any_shift(true), KEY_M), // em dash
+            _ => return None,
+        };
+        Some(Action::Chord { mods, key })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pressed_pairs(events: &[KeyOut]) -> Vec<(u16, i32)> {
+        events.iter().map(|e| (e.code, e.value)).collect()
+    }
+
+    #[test]
+    fn firefox_ctrl_a_and_ctrl_e_move_to_line_edges_while_cmd_a_selects_all() {
+        let mut r = Remapper::new();
+
+        // Ctrl+A in Firefox -> Home (NOT Ctrl+A)
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTCTRL, 1);
+        let down = r.handle_key(AppKind::Firefox, KEY_A, 1);
+        assert_eq!(pressed_pairs(&down), vec![(KEY_LEFTCTRL, 0), (KEY_HOME, 1)]);
+        let up = r.handle_key(AppKind::Firefox, KEY_A, 0);
+        assert_eq!(pressed_pairs(&up), vec![(KEY_HOME, 0), (KEY_LEFTCTRL, 1)]);
+
+        // Ctrl+E in Firefox -> End
+        let down = r.handle_key(AppKind::Firefox, KEY_E, 1);
+        assert_eq!(pressed_pairs(&down), vec![(KEY_LEFTCTRL, 0), (KEY_END, 1)]);
+        let _ = r.handle_key(AppKind::Firefox, KEY_E, 0);
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTCTRL, 0);
+
+        // Cmd+A (LeftAlt+A) in Firefox -> Ctrl+A (Select All)
+        let cmd_down = r.handle_key(AppKind::Firefox, KEY_LEFTALT, 1);
+        assert_eq!(pressed_pairs(&cmd_down), vec![(KEY_LEFTCTRL, 1)]);
+        let a_down = r.handle_key(AppKind::Firefox, KEY_A, 1);
+        assert_eq!(pressed_pairs(&a_down), vec![(KEY_A, 1)]);
+        let a_up = r.handle_key(AppKind::Firefox, KEY_A, 0);
+        assert_eq!(pressed_pairs(&a_up), vec![(KEY_A, 0)]);
+        let cmd_up = r.handle_key(AppKind::Firefox, KEY_LEFTALT, 0);
+        assert_eq!(pressed_pairs(&cmd_up), vec![(KEY_LEFTCTRL, 0)]);
+    }
+
+    #[test]
+    fn terminal_cmd_v_pastes_with_ctrl_shift_v_while_ctrl_a_e_c_stay_native() {
+        let mut r = Remapper::new();
+
+        // Cmd+V in Terminal -> Ctrl+Shift+V
+        let _ = r.handle_key(AppKind::Terminal, KEY_LEFTALT, 1);
+        let v_down = r.handle_key(AppKind::Terminal, KEY_V, 1);
+        assert_eq!(pressed_pairs(&v_down), vec![(KEY_LEFTSHIFT, 1), (KEY_V, 1)]);
+        let v_up = r.handle_key(AppKind::Terminal, KEY_V, 0);
+        assert_eq!(pressed_pairs(&v_up), vec![(KEY_V, 0), (KEY_LEFTSHIFT, 0)]);
+        let _ = r.handle_key(AppKind::Terminal, KEY_LEFTALT, 0);
+
+        // Ctrl+C in Terminal -> raw Ctrl+C (SIGINT)
+        let c_mod = r.handle_key(AppKind::Terminal, KEY_LEFTCTRL, 1);
+        assert_eq!(pressed_pairs(&c_mod), vec![(KEY_LEFTCTRL, 1)]);
+        let c_down = r.handle_key(AppKind::Terminal, KEY_C, 1);
+        assert_eq!(pressed_pairs(&c_down), vec![(KEY_C, 1)]);
+        let _ = r.handle_key(AppKind::Terminal, KEY_C, 0);
+
+        // Ctrl+A in Terminal -> raw Ctrl+A (readline beginning-of-line)
+        let a_down = r.handle_key(AppKind::Terminal, KEY_A, 1);
+        assert_eq!(pressed_pairs(&a_down), vec![(KEY_A, 1)]);
+        let _ = r.handle_key(AppKind::Terminal, KEY_A, 0);
+        let _ = r.handle_key(AppKind::Terminal, KEY_LEFTCTRL, 0);
+    }
+
+    #[test]
+    fn terminal_swallows_unmapped_cmd_d_to_prevent_accidental_eof() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Terminal, KEY_LEFTALT, 1);
+        let d_down = r.handle_key(AppKind::Terminal, KEY_D, 1);
+        assert!(d_down.is_empty());
+        let d_up = r.handle_key(AppKind::Terminal, KEY_D, 0);
+        assert!(d_up.is_empty());
+        let _ = r.handle_key(AppKind::Terminal, KEY_LEFTALT, 0);
+    }
+
+    #[test]
+    fn fast_typing_releasing_cmd_before_v_never_sticks_keys() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Terminal, KEY_LEFTALT, 1);
+        let _ = r.handle_key(AppKind::Terminal, KEY_V, 1);
+        // Release Cmd BEFORE releasing V
+        let cmd_up = r.handle_key(AppKind::Terminal, KEY_LEFTALT, 0);
+        assert_eq!(
+            pressed_pairs(&cmd_up),
+            vec![(KEY_LEFTCTRL, 0), (KEY_LEFTSHIFT, 0)]
+        );
+        let v_up = r.handle_key(AppKind::Terminal, KEY_V, 0);
+        assert_eq!(pressed_pairs(&v_up), vec![(KEY_V, 0)]);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn cmd_tab_holds_alt_until_cmd_is_released() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTALT, 1);
+        let tab1 = r.handle_key(AppKind::Gui, KEY_TAB, 1);
+        assert_eq!(
+            pressed_pairs(&tab1),
+            vec![(KEY_LEFTCTRL, 0), (KEY_LEFTALT, 1), (KEY_TAB, 1)]
+        );
+        let tab1_up = r.handle_key(AppKind::Gui, KEY_TAB, 0);
+        assert_eq!(pressed_pairs(&tab1_up), vec![(KEY_TAB, 0)]);
+        // Alt is STILL held!
+        assert!(r.virt.lalt);
+
+        // Second Tab press keeps Alt held
+        let tab2 = r.handle_key(AppKind::Gui, KEY_TAB, 1);
+        assert_eq!(pressed_pairs(&tab2), vec![(KEY_TAB, 1)]);
+        let _ = r.handle_key(AppKind::Gui, KEY_TAB, 0);
+        assert!(r.virt.lalt);
+
+        // Releasing physical LeftAlt releases virtual Alt
+        let cmd_up = r.handle_key(AppKind::Gui, KEY_LEFTALT, 0);
+        assert_eq!(pressed_pairs(&cmd_up), vec![(KEY_LEFTALT, 0)]);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn finnish_option_special_characters_work_without_stray_shift() {
+        let mut r = Remapper::new();
+        // Option+2 -> AltGr+2 (@)
+        let opt_down = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 1);
+        assert!(opt_down.is_empty()); // Bare Option never triggers Overview or Alt menu
+        let at_down = r.handle_key(AppKind::Gui, KEY_2, 1);
+        assert_eq!(pressed_pairs(&at_down), vec![(KEY_RIGHTALT, 1), (KEY_2, 1)]);
+        let at_up = r.handle_key(AppKind::Gui, KEY_2, 0);
+        assert_eq!(pressed_pairs(&at_up), vec![(KEY_2, 0), (KEY_RIGHTALT, 0)]);
+
+        // Option+Shift+7 -> AltGr+MINUS (\, WITHOUT Shift!)
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 1);
+        let bs_down = r.handle_key(AppKind::Gui, KEY_7, 1);
+        assert_eq!(
+            pressed_pairs(&bs_down),
+            vec![(KEY_LEFTSHIFT, 0), (KEY_RIGHTALT, 1), (KEY_MINUS, 1)]
+        );
+        let bs_up = r.handle_key(AppKind::Gui, KEY_7, 0);
+        assert_eq!(
+            pressed_pairs(&bs_up),
+            vec![(KEY_MINUS, 0), (KEY_RIGHTALT, 0), (KEY_LEFTSHIFT, 1)]
+        );
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 0);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn option_fallback_acts_as_real_linux_alt() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 1);
+        let f4_down = r.handle_key(AppKind::Gui, KEY_F4, 1);
+        assert_eq!(pressed_pairs(&f4_down), vec![(KEY_LEFTALT, 1), (KEY_F4, 1)]);
+        let f4_up = r.handle_key(AppKind::Gui, KEY_F4, 0);
+        assert_eq!(pressed_pairs(&f4_up), vec![(KEY_F4, 0), (KEY_LEFTALT, 0)]);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 0);
+    }
+
+    #[test]
+    fn copilot_key_becomes_real_super() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 1);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 1);
+        let f23_down = r.handle_key(AppKind::Gui, KEY_F23, 1);
+        assert_eq!(
+            pressed_pairs(&f23_down),
+            vec![(KEY_LEFTSHIFT, 0), (KEY_LEFTMETA, 1)]
+        );
+        let _ = r.handle_key(AppKind::Gui, KEY_F23, 0);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 0);
+        let meta_up = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 0);
+        assert_eq!(pressed_pairs(&meta_up), vec![(KEY_LEFTMETA, 0)]);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn firefox_cmd_digits_use_alt_while_chrome_uses_ctrl() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTALT, 1);
+        let ff = r.handle_key(AppKind::Firefox, KEY_3, 1);
+        assert_eq!(
+            pressed_pairs(&ff),
+            vec![(KEY_LEFTCTRL, 0), (KEY_LEFTALT, 1), (KEY_3, 1)]
+        );
+        let _ = r.handle_key(AppKind::Firefox, KEY_3, 0);
+
+        let chrome = r.handle_key(AppKind::Gui, KEY_3, 1);
+        assert_eq!(pressed_pairs(&chrome), vec![(KEY_3, 1)]);
+        let _ = r.handle_key(AppKind::Gui, KEY_3, 0);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTALT, 0);
+    }
+
+    #[test]
+    fn ctrl_k_and_cmd_backspace_emit_line_kill_sequences() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTCTRL, 1);
+        let k = r.handle_key(AppKind::Firefox, KEY_K, 1);
+        assert_eq!(
+            pressed_pairs(&k),
+            vec![
+                (KEY_LEFTCTRL, 0),
+                (KEY_LEFTSHIFT, 1),
+                (KEY_END, 1),
+                (KEY_END, 0),
+                (KEY_LEFTSHIFT, 0),
+                (KEY_BACKSPACE, 1),
+                (KEY_BACKSPACE, 0),
+                (KEY_LEFTCTRL, 1),
+            ]
+        );
+        let _ = r.handle_key(AppKind::Firefox, KEY_K, 0);
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTCTRL, 0);
+    }
+
+    #[test]
+    fn kukka_cmd_d_and_cmd_shift_d_split_right_and_down() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 1);
+
+        // Cmd+D -> Super+D (Split Right)
+        let d_down = r.handle_key(AppKind::Kukka, KEY_D, 1);
+        assert_eq!(
+            pressed_pairs(&d_down),
+            vec![(KEY_LEFTCTRL, 0), (KEY_LEFTMETA, 1), (KEY_D, 1)]
+        );
+        let d_up = r.handle_key(AppKind::Kukka, KEY_D, 0);
+        assert_eq!(
+            pressed_pairs(&d_up),
+            vec![(KEY_D, 0), (KEY_LEFTMETA, 0), (KEY_LEFTCTRL, 1)]
+        );
+
+        // Cmd+Shift+D -> Super+Shift+D (Split Down)
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 1);
+        let sd_down = r.handle_key(AppKind::Kukka, KEY_D, 1);
+        assert_eq!(
+            pressed_pairs(&sd_down),
+            vec![(KEY_LEFTCTRL, 0), (KEY_LEFTMETA, 1), (KEY_D, 1)]
+        );
+        let sd_up = r.handle_key(AppKind::Kukka, KEY_D, 0);
+        assert_eq!(
+            pressed_pairs(&sd_up),
+            vec![(KEY_D, 0), (KEY_LEFTMETA, 0), (KEY_LEFTCTRL, 1)]
+        );
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn kukka_iterm2_pane_tab_and_utility_shortcuts() {
+        let mut r = Remapper::new();
+
+        // Cmd+K -> Ctrl+Shift+K (ClearScrollback, not Ctrl+L)
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 1);
+        let k_down = r.handle_key(AppKind::Kukka, KEY_K, 1);
+        assert_eq!(pressed_pairs(&k_down), vec![(KEY_LEFTSHIFT, 1), (KEY_K, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_K, 0);
+
+        // Cmd+Right -> Ctrl+PageDown (NextTab)
+        let right_down = r.handle_key(AppKind::Kukka, KEY_RIGHT, 1);
+        assert_eq!(pressed_pairs(&right_down), vec![(KEY_PAGEDOWN, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_RIGHT, 0);
+
+        // Cmd+G -> F3 (FindNext)
+        let g_down = r.handle_key(AppKind::Kukka, KEY_G, 1);
+        assert_eq!(pressed_pairs(&g_down), vec![(KEY_LEFTCTRL, 0), (KEY_F3, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_G, 0);
+
+        // Cmd+Shift+Enter -> Ctrl+Shift+Enter (ToggleZoom)
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 1);
+        let zoom_down = r.handle_key(AppKind::Kukka, KEY_ENTER, 1);
+        assert_eq!(pressed_pairs(&zoom_down), vec![(KEY_ENTER, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_ENTER, 0);
+
+        // Cmd+Shift+, -> Ctrl+Shift+, (ReloadConfig)
+        let reload_down = r.handle_key(AppKind::Kukka, KEY_COMMA, 1);
+        assert_eq!(pressed_pairs(&reload_down), vec![(KEY_COMMA, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_COMMA, 0);
+
+        // Cmd+Shift+I -> Ctrl+Shift+I (BroadcastToggle)
+        let bc_down = r.handle_key(AppKind::Kukka, KEY_I, 1);
+        assert_eq!(pressed_pairs(&bc_down), vec![(KEY_I, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_I, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
+
+        // Cmd+Opt+Left -> Ctrl+Shift+Super+Left (FocusPane Left)
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTMETA, 1);
+        let focus_down = r.handle_key(AppKind::Kukka, KEY_LEFT, 1);
+        assert_eq!(
+            pressed_pairs(&focus_down),
+            vec![(KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 1), (KEY_LEFT, 1)]
+        );
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFT, 0);
+
+        // Cmd+Opt+9 (Finnish Cmd+]) -> Ctrl+Alt+9 (FocusNextPane)
+        let next_pane = r.handle_key(AppKind::Kukka, KEY_9, 1);
+        assert_eq!(
+            pressed_pairs(&next_pane),
+            vec![(KEY_LEFTALT, 1), (KEY_9, 1)]
+        );
+        let _ = r.handle_key(AppKind::Kukka, KEY_9, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTMETA, 0);
+
+        // Cmd+Ctrl+Right -> Ctrl+Super+Right (ResizePane Right)
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 1);
+        let resize = r.handle_key(AppKind::Kukka, KEY_RIGHT, 1);
+        assert_eq!(
+            pressed_pairs(&resize),
+            vec![(KEY_LEFTMETA, 1), (KEY_RIGHT, 1)]
+        );
+        let _ = r.handle_key(AppKind::Kukka, KEY_RIGHT, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
+
+        // Unmapped Cmd+Z and Cmd+X stay safely swallowed
+        assert!(r.handle_key(AppKind::Kukka, KEY_Z, 1).is_empty());
+        let _ = r.handle_key(AppKind::Kukka, KEY_Z, 0);
+        assert!(r.handle_key(AppKind::Kukka, KEY_X, 1).is_empty());
+        let _ = r.handle_key(AppKind::Kukka, KEY_X, 0);
+
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+
+        // Physical Ctrl+D still passes straight through to the shell
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 1);
+        let ctrl_d = r.handle_key(AppKind::Kukka, KEY_D, 1);
+        assert_eq!(pressed_pairs(&ctrl_d), vec![(KEY_D, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_D, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+}

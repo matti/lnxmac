@@ -1,0 +1,252 @@
+//! lnxmac CLI & evdev/uinput daemon.
+
+use std::env;
+use std::fs::OpenOptions;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+use lnxmac::app::AppKind;
+use lnxmac::evdev::{self, DeviceScanner, GrabbedKeyboard, InputEvent};
+use lnxmac::focus;
+use lnxmac::keycode::EV_KEY;
+use lnxmac::state::Remapper;
+use lnxmac::uinput::VirtualKeyboard;
+
+static STOP_FLAG: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_signal(_sig: libc::c_int) {
+    STOP_FLAG.store(true, Ordering::SeqCst);
+}
+
+fn install_signal_handlers() {
+    unsafe {
+        libc::signal(
+            libc::SIGINT,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+fn print_help() {
+    println!(
+        "\
+lnxmac - macOS-style keyboard remapper for Linux (GNOME Wayland)
+
+Usage:
+  lnxmac [run] [-v|--verbose]   Run the remapper daemon
+  lnxmac check                  Verify permissions, keyboards, and GNOME extension
+  lnxmac status                 Show the active window and detected app category
+  lnxmac --help                 Show this help message"
+    );
+}
+
+fn cmd_check() -> ExitCode {
+    let mut ok = true;
+
+    match OpenOptions::new().write(true).open("/dev/uinput") {
+        Ok(_) => println!("OK     /dev/uinput is writable"),
+        Err(err) => {
+            println!("ERROR  cannot open /dev/uinput ({err}) - run ./install.sh and re-login");
+            ok = false;
+        }
+    }
+
+    match evdev::discover_keyboards() {
+        Ok(kbs) if !kbs.is_empty() => {
+            for kb in kbs {
+                println!("OK     keyboard: {} ({})", kb.name, kb.path.display());
+            }
+        }
+        Ok(_) => {
+            println!(
+                "ERROR  no readable keyboards found under /dev/input/event* (input group membership?)"
+            );
+            ok = false;
+        }
+        Err(err) => {
+            println!("ERROR  failed to read /dev/input: {err}");
+            ok = false;
+        }
+    }
+
+    match focus::query_focused_window() {
+        Ok((wm_class, title)) => {
+            let kind = AppKind::from_wm_class(&wm_class);
+            println!(
+                "OK     GNOME extension responds: wm_class='{wm_class}' ({kind:?}), title='{title}'"
+            );
+        }
+        Err(err) => {
+            println!("WARN   GNOME extension lnxmac@matti.github.io not responding ({err})");
+            println!("       Run ./install.sh, then log out and back in.");
+            ok = false;
+        }
+    }
+
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn cmd_status() -> ExitCode {
+    match focus::query_focused_window() {
+        Ok((wm_class, title)) => {
+            let kind = AppKind::from_wm_class(&wm_class);
+            println!("wm_class: {wm_class}");
+            println!("title:    {title}");
+            println!("mode:     {kind:?}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("ERROR: GNOME extension not responding: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_run(verbose: bool) -> ExitCode {
+    install_signal_handlers();
+
+    let mut vkbd = match VirtualKeyboard::create() {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("ERROR: failed to open /dev/uinput: {err}");
+            eprintln!("Run ./install.sh (udev rule + input group), then log out and back in.");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut scanner = DeviceScanner::new();
+    let mut grabbed: Vec<GrabbedKeyboard> = Vec::new();
+    scanner.attach_new_keyboards(&mut grabbed, verbose);
+    if grabbed.is_empty() {
+        eprintln!("NOTE: no keyboards found yet, waiting for devices...");
+    } else if verbose {
+        eprintln!("lnxmac: running ({} keyboard(s))", grabbed.len());
+    }
+
+    let current_app = Arc::new(AtomicU8::new(AppKind::Gui as u8));
+    let stop = Arc::new(AtomicBool::new(false));
+    let _watcher = focus::spawn_focus_watcher(Arc::clone(&current_app), Arc::clone(&stop), verbose);
+
+    let mut remapper = Remapper::new();
+    let mut events: Vec<InputEvent> = Vec::with_capacity(64);
+    let mut last_scan = Instant::now();
+
+    while !STOP_FLAG.load(Ordering::Relaxed) {
+        if last_scan.elapsed() >= Duration::from_secs(2) {
+            scanner.attach_new_keyboards(&mut grabbed, verbose);
+            last_scan = Instant::now();
+        }
+
+        if grabbed.is_empty() {
+            std::thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+
+        let mut fds: Vec<libc::pollfd> = grabbed
+            .iter()
+            .map(|kb| libc::pollfd {
+                fd: kb.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 250) };
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            eprintln!("ERROR: poll failed: {err}");
+            break;
+        }
+        if rc == 0 {
+            continue;
+        }
+
+        let mut disconnected = Vec::new();
+        for (idx, pfd) in fds.iter().enumerate() {
+            if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                disconnected.push(idx);
+                continue;
+            }
+            if (pfd.revents & libc::POLLIN) == 0 {
+                continue;
+            }
+            events.clear();
+            if let Err(err) = grabbed[idx].read_events(&mut events) {
+                if verbose {
+                    eprintln!(
+                        "lnxmac: keyboard disconnected ({}): {err}",
+                        grabbed[idx].name
+                    );
+                }
+                disconnected.push(idx);
+                continue;
+            }
+
+            let app = AppKind::from_u8(current_app.load(Ordering::Relaxed));
+            for ev in &events {
+                if ev.r#type != EV_KEY {
+                    continue;
+                }
+                let out = remapper.handle_key(app, ev.code, ev.value);
+                if !out.is_empty()
+                    && let Err(err) = vkbd.emit_all(&out)
+                {
+                    eprintln!("ERROR: uinput write failed: {err}");
+                }
+            }
+        }
+
+        for idx in disconnected.into_iter().rev() {
+            let removed = grabbed.remove(idx);
+            scanner.forget_path(&removed.path);
+        }
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let cleanup = remapper.release_all();
+    let _ = vkbd.emit_all(&cleanup);
+    drop(grabbed);
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let mut verbose = false;
+    let mut subcmd: Option<&str> = None;
+
+    for arg in &args {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                return ExitCode::SUCCESS;
+            }
+            "-v" | "--verbose" => verbose = true,
+            "run" | "check" | "status" => subcmd = Some(arg.as_str()),
+            other => {
+                eprintln!("Unknown argument: {other}");
+                print_help();
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    match subcmd.unwrap_or("run") {
+        "run" => cmd_run(verbose),
+        "check" => cmd_check(),
+        "status" => cmd_status(),
+        _ => ExitCode::FAILURE,
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "uuid": "lnxmac@matti.github.io",
+  "name": "lnxmac",
+  "description": "Reports the focused window WM_CLASS over D-Bus so lnxmac can adapt macOS shortcuts per application.",
+  "shell-version": [
+    "46",
+    "47",
+    "48",
+    "49",
+    "50",
+    "51"
+  ],
+  "version-name": "0.1.0"
+}

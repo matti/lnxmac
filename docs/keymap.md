@@ -1,0 +1,99 @@
+# Keymap reference
+
+## GUI applications (Firefox, Chromium, VS Code, GTK, Qt, Electron)
+
+### Command (physical Left Alt)
+
+| Physical | Output | Effect |
+|---|---|---|
+| `Cmd + C / V / X / A / Z / S / F / G / T / W / Q / N / O / P / L / R / K / B / I / U` | `Ctrl + <key>` | Standard shortcuts (preserves `Shift`, e.g. `Cmd+Shift+Z` Redo, `Cmd+Shift+T` Reopen tab) |
+| `Cmd + Click` / `Cmd + Scroll` | `Ctrl + Click` / `Ctrl + Scroll` | Open link in new tab, jump to definition, zoom |
+| `Cmd + Left / Right` | `Home / End` | Start / end of line (with `Shift`: select) |
+| `Cmd + Up / Down` | `Ctrl + Home / End` | Start / end of document (with `Shift`: select) |
+| `Cmd + Backspace` | `Shift+Home, Backspace` | Delete to start of line |
+| `Cmd + Delete` | `Shift+End, Delete` | Delete to end of line |
+| `Cmd + Tab` / `Cmd + §` | `Alt + Tab` / `Alt + §` (held) | Switch applications / switch windows of same app |
+| `Cmd + Space` | `Alt + Space` | Launcher (`petlauncher`) |
+| `Cmd + H` / `Cmd + M` | `Super + H` | Minimize / hide window |
+| `Cmd + Shift + 4` / `3` | `Print` / `Shift + Print` | GNOME screenshot UI / full screenshot |
+| `Cmd + 1..9` | `Alt + 1..9` (Firefox) / `Ctrl + 1..9` (other) | Switch browser/editor tabs |
+
+### Control (physical Left Ctrl) - macOS Cocoa / Emacs editing
+
+| Physical | Output | Effect |
+|---|---|---|
+| `Ctrl + A / E` | `Home / End` | Start / end of line (with `Shift`: select) |
+| `Ctrl + B / F / P / N` | `Left / Right / Up / Down` | Cursor movement (with `Shift`: select) |
+| `Ctrl + D / H` | `Delete / Backspace` | Delete char forward / backward |
+| `Ctrl + K` | `Shift+End, Backspace` | Kill to end of line |
+| `Ctrl + U` | `Shift+Home, Backspace` | Kill to start of line |
+| `Ctrl + W` | `Ctrl + Backspace` | Kill previous word |
+| Other `Ctrl + <key>` | `Ctrl + <key>` | Passed through (`Ctrl+Tab`, `Ctrl+PageUp/Down`, etc.) |
+
+### Option (physical Left Win)
+
+| Physical | Output | Effect |
+|---|---|---|
+| `Opt + Left / Right` | `Ctrl + Left / Right` | Move by word (with `Shift`: select word) |
+| `Opt + Backspace / Delete` | `Ctrl + Backspace / Delete` | Delete word left / right |
+| `Opt + Cmd + I / J / C` | `Ctrl + Shift + I / J / C` | Browser DevTools / Console / Inspector |
+| `Opt + Cmd + F` | `Ctrl + H` | Find and Replace |
+| `Opt + Cmd + Left / Right` | `Ctrl + PageUp / PageDown` | Previous / next tab |
+| `Opt + <other>` | `Alt + <other>` | Real Linux Alt (`Opt+F4`, `Opt+Enter`, etc.) |
+
+## Terminals (`Ptyxis`, `Alacritty`, `Ghostty`, `kitty`, `WezTerm`, `gnome-terminal`, `foot`, `konsole`)
+
+- Physical `Ctrl + <key>` passes straight through untouched (`Ctrl+C`, `Ctrl+A`, `Ctrl+E`, `Ctrl+D`, `Ctrl+R`, `Ctrl+Z`, `Ctrl+W`, `Ctrl+U`, `Ctrl+K`, etc.).
+- `Cmd + C / V / X / T / W / N / Q / F / A` -> `Ctrl + Shift + <key>`
+- `Cmd + K` -> `Ctrl + L` (clear screen)
+- `Cmd + 1..9` -> `Alt + 1..9` (Ptyxis tabs)
+- `Cmd + + / - / 0 / ,` -> `Ctrl + + / - / 0 / ,` (zoom / preferences)
+- `Cmd + Tab / § / Space / H / M` -> same global GNOME shortcuts as in GUI
+- `Cmd + Click` -> `Ctrl + Click` (open URLs)
+- Unmapped `Cmd + <key>` is swallowed (so `Cmd+D` never sends `Ctrl+D` EOF)
+- `Opt + Left / Right` -> `Alt + b / f` (word movement in bash/zsh/fish/readline)
+- `Opt + Backspace` -> `Alt + Backspace` (delete word)
+
+## Kukka (`dev.kukka.Kukka`) - full iTerm2 shortcuts
+
+Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps directly to Kukka's Linux shortcuts (and matching `[keybindings]` in `~/.config/kukka/config.toml` where GNOME steals defaults or Linux has no default):
+
+| Physical | Output | Kukka action |
+|---|---|---|
+| `Cmd + D` / `Cmd + Shift + D` | `Super + D` / `Super + Shift + D` | Split right / Split down |
+| `Cmd + N` / `Cmd + T` / `Cmd + Shift + T` | `Ctrl + Shift + N` / `T` / `Super + Shift + T` | New window / New tab / New tab at start |
+| `Cmd + W` / `Cmd + Shift + W` / `Cmd + Opt + W` / `Cmd + Q` | `Ctrl + Shift + W` / `Super + Shift + W` / `Ctrl + Shift + Q` / `Super + Q` | Close pane / Close tab / Close window / Quit |
+| `Cmd + Opt + Arrows` | `Ctrl + Shift + Super + Arrows` | Focus pane left/right/up/down |
+| `Cmd + Opt + 8 / 9` (FI `Cmd + [ / ]`) or `Cmd + [ / ]` | `Ctrl + Alt + 8 / 9` | Previous / Next pane |
+| `Cmd + Ctrl + Arrows` / `Cmd + Ctrl + =` | `Ctrl + Super + Arrows` / `Ctrl + Super + 0` | Resize pane / Equalize panes |
+| `Cmd + Shift + Enter` / `Cmd + Opt + P` | `Ctrl + Shift + Enter` / `Ctrl + Shift + Alt + P` | Zoom pane / Pin pane |
+| `Cmd + Left / Right` or `Cmd + Opt + Shift + 8 / 9` | `Ctrl + PageUp / PageDown` | Previous / Next tab |
+| `Cmd + Shift + Left / Right` | `Ctrl + Shift + PageUp / PageDown` | Move tab left / right |
+| `Cmd + 1..9` | `Alt + 1..9` | Select tab 1..8 / last tab |
+| `Cmd + C / V / A` / `Cmd + Shift + C` / `Cmd + Shift + A` | `Ctrl + Shift + C / V / A / Space` / `Super + Shift + A` | Copy / Paste / Select all / Copy mode / Select last output |
+| `Cmd + F` / `Cmd + Shift + F` / `Cmd + G` / `Cmd + Shift + G` | `Ctrl + Shift + F` / `Ctrl + Shift + Alt + F` / `F3` / `Shift + F3` | Find / Find globally / Find next / Find previous |
+| `Cmd + K` | `Ctrl + Shift + K` | Clear scrollback |
+| `Cmd + Up / Down` / `Cmd + Shift + Up / Down` | `Ctrl + Shift + Up / Down` / `Ctrl + Shift + Z / X` | Scroll line / Jump to previous/next prompt |
+| `Cmd + PageUp / PageDown` / `Cmd + Home / End` | `Shift + PageUp / PageDown` / `Ctrl + Shift + Home / End` | Scroll page / top / bottom |
+| `Cmd + Shift + I` / `Cmd + Shift + E` / `Cmd + Shift + P` | `Ctrl + Shift + I` / `Super + Shift + E` / `Ctrl + Shift + P` | Broadcast / Timestamps / Command palette |
+| `Cmd + + / - / 0` | `Ctrl + + / - / 0` | Zoom in / out / reset |
+| `Cmd + Enter` / `Cmd + Ctrl + F` | `F11` | Toggle fullscreen |
+| `Cmd + ,` / `Cmd + Opt + ,` / `Cmd + Shift + ,` / `Cmd + Shift + 7` (FI `Cmd + /`) | `Ctrl + ,` / `Ctrl + Alt + ,` / `Ctrl + Shift + ,` / `Ctrl + Shift + 7` | Settings / Open config / Reload config / Keyboard shortcuts |
+
+## Mac Finnish Option characters (both GUI and Terminal, alongside untouched AltGr)
+
+| Physical | Output (Finnish XKB `fi`) | Character |
+|---|---|---|
+| `Opt + 2` | `AltGr + 2` | `@` |
+| `Opt + 3` | `AltGr + 3` | `£` |
+| `Opt + 4` | `AltGr + 4` | `$` |
+| `Opt + E` | `AltGr + E` | `€` |
+| `Opt + 7` | `AltGr + <` | `\|` |
+| `Opt + Shift + 7` | `AltGr + +` | `\` |
+| `Opt + 8` | `AltGr + 8` | `[` |
+| `Opt + 9` | `AltGr + 9` | `]` |
+| `Opt + Shift + 8` | `AltGr + 7` | `{` |
+| `Opt + Shift + 9` | `AltGr + 0` | `}` |
+| `Opt + ¨` | `AltGr + ¨` | `~` (dead tilde) |
+| `Opt + -` | `AltGr + -` | en dash |
+| `Opt + Shift + -` | `AltGr + Shift + M` | em dash |

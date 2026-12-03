@@ -1,0 +1,398 @@
+//! Safe Linux evdev keyboard discovery, grabbing, and event reading.
+
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::keycode::{EV_KEY, KEY_A, KEY_LEFTALT, KEY_MAX, KEY_SPACE, KEY_Z};
+use crate::uinput::VIRTUAL_DEVICE_NAME;
+
+const IOC_WRITE: libc::c_ulong = 1;
+const IOC_READ: libc::c_ulong = 2;
+
+const fn ioc(dir: libc::c_ulong, ty: u8, nr: u8, size: usize) -> libc::c_ulong {
+    (dir << 30)
+        | ((size as libc::c_ulong) << 16)
+        | ((ty as libc::c_ulong) << 8)
+        | (nr as libc::c_ulong)
+}
+
+const EVIOCGRAB: libc::c_ulong = ioc(IOC_WRITE, b'E', 0x90, std::mem::size_of::<libc::c_int>());
+
+const fn eviocgname(len: usize) -> libc::c_ulong {
+    ioc(IOC_READ, b'E', 0x06, len)
+}
+
+const fn eviocgbit(ev: u8, len: usize) -> libc::c_ulong {
+    ioc(IOC_READ, b'E', 0x20 + ev, len)
+}
+
+const fn eviocgkey(len: usize) -> libc::c_ulong {
+    ioc(IOC_READ, b'E', 0x18, len)
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InputEvent {
+    pub tv_sec: libc::time_t,
+    pub tv_usec: libc::suseconds_t,
+    pub r#type: u16,
+    pub code: u16,
+    pub value: i32,
+}
+
+#[derive(Debug)]
+pub struct KeyboardInfo {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+pub struct GrabbedKeyboard {
+    pub path: PathBuf,
+    pub name: String,
+    file: File,
+}
+
+impl GrabbedKeyboard {
+    pub fn fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+
+    pub fn read_events(&mut self, buf: &mut Vec<InputEvent>) -> io::Result<()> {
+        let mut raw = [InputEvent::default(); 64];
+        let byte_len = std::mem::size_of_val(&raw);
+        loop {
+            let n = unsafe {
+                libc::read(
+                    self.file.as_raw_fd(),
+                    raw.as_mut_ptr().cast::<libc::c_void>(),
+                    byte_len,
+                )
+            };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "keyboard disconnected",
+                ));
+            }
+            let count = (n as usize) / std::mem::size_of::<InputEvent>();
+            buf.extend_from_slice(&raw[..count]);
+        }
+    }
+}
+
+impl Drop for GrabbedKeyboard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = libc::ioctl(self.file.as_raw_fd(), EVIOCGRAB, 0 as libc::c_int);
+        }
+    }
+}
+
+fn bit_is_set(bytes: &[u8], bit: usize) -> bool {
+    let idx = bit / 8;
+    let mask = 1u8 << (bit % 8);
+    bytes.get(idx).is_some_and(|b| (b & mask) != 0)
+}
+
+fn read_device_name(fd: RawFd) -> Option<String> {
+    let mut name_buf = [0u8; 256];
+    let rc = unsafe { libc::ioctl(fd, eviocgname(name_buf.len()), name_buf.as_mut_ptr()) };
+    if rc < 0 {
+        return None;
+    }
+    let nul = name_buf
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(name_buf.len());
+    Some(String::from_utf8_lossy(&name_buf[..nul]).into_owned())
+}
+
+fn is_real_keyboard(fd: RawFd, name: &str) -> bool {
+    if name == VIRTUAL_DEVICE_NAME || name.starts_with("lnxmac") {
+        return false;
+    }
+    let mut ev_bits = [0u8; 8];
+    if unsafe { libc::ioctl(fd, eviocgbit(0, ev_bits.len()), ev_bits.as_mut_ptr()) } < 0 {
+        return false;
+    }
+    if !bit_is_set(&ev_bits, EV_KEY as usize) {
+        return false;
+    }
+
+    let mut key_bits = [0u8; (KEY_MAX as usize / 8) + 1];
+    if unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_KEY as u8, key_bits.len()),
+            key_bits.as_mut_ptr(),
+        )
+    } < 0
+    {
+        return false;
+    }
+
+    // Require standard keyboard keys so power buttons, lid switches, mice, and touchpads are skipped.
+    bit_is_set(&key_bits, KEY_A as usize)
+        && bit_is_set(&key_bits, KEY_Z as usize)
+        && bit_is_set(&key_bits, KEY_SPACE as usize)
+        && bit_is_set(&key_bits, KEY_LEFTALT as usize)
+}
+
+fn any_key_held(fd: RawFd) -> bool {
+    let mut state = [0u8; (KEY_MAX as usize / 8) + 1];
+    let rc = unsafe { libc::ioctl(fd, eviocgkey(state.len()), state.as_mut_ptr()) };
+    if rc < 0 {
+        return false;
+    }
+    state.iter().any(|&b| b != 0)
+}
+
+/// Wait briefly for currently held keys (like Enter when started from a terminal) to be released.
+fn wait_for_keys_released(fd: RawFd) {
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while any_key_held(fd) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+/// Discover all accessible physical keyboard devices in `/dev/input/event*`.
+pub fn discover_keyboards() -> io::Result<Vec<KeyboardInfo>> {
+    let mut out = Vec::new();
+    let entries = fs::read_dir("/dev/input")?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !fname.starts_with("event") {
+            continue;
+        }
+        let Ok(file) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+        else {
+            continue;
+        };
+        let fd = file.as_raw_fd();
+        let Some(name) = read_device_name(fd) else {
+            continue;
+        };
+        if is_real_keyboard(fd, &name) {
+            out.push(KeyboardInfo { path, name });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
+}
+
+/// Open and exclusively grab a keyboard device.
+pub fn grab_keyboard(path: &Path) -> io::Result<GrabbedKeyboard> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let fd = file.as_raw_fd();
+    let name = read_device_name(fd).unwrap_or_else(|| path.display().to_string());
+    if !is_real_keyboard(fd, &name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("not a keyboard device: {name}"),
+        ));
+    }
+    wait_for_keys_released(fd);
+    let rc = unsafe { libc::ioctl(fd, EVIOCGRAB, 1 as libc::c_int) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(GrabbedKeyboard {
+        path: path.to_path_buf(),
+        name,
+        file,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct DeviceNode {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+/// Tracks already-inspected `/dev/input/event*` nodes by `(path, dev, ino)` so
+/// periodic hotplug rescans only `stat()` directory entries and never reopen or
+/// close unchanged evdev devices (each `close()` triggers kernel `synchronize_rcu()`).
+#[derive(Debug, Default)]
+pub struct DeviceScanner {
+    seen: HashSet<DeviceNode>,
+}
+
+impl DeviceScanner {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget a device path (e.g. after a grabbed keyboard disconnects) so it will
+    /// be probed again if it reappears.
+    pub fn forget_path(&mut self, path: &Path) {
+        self.seen.retain(|node| node.path != path);
+    }
+
+    /// Grab any newly plugged-in keyboards that are not already in `grabbed`.
+    pub fn attach_new_keyboards(&mut self, grabbed: &mut Vec<GrabbedKeyboard>, verbose: bool) {
+        let Ok(present) = list_event_nodes() else {
+            return;
+        };
+
+        let existing: HashSet<PathBuf> = grabbed.iter().map(|k| k.path.clone()).collect();
+        let candidates = self.diff_and_prune(&present, &existing);
+
+        for node in candidates {
+            let file = match OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&node.path)
+            {
+                Ok(f) => f,
+                Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                    // udev may still be applying input-group permissions on a hotplugged device.
+                    continue;
+                }
+                Err(_) => continue,
+            };
+
+            let fd = file.as_raw_fd();
+            let Some(name) = read_device_name(fd) else {
+                self.seen.insert(node);
+                continue;
+            };
+
+            if !is_real_keyboard(fd, &name) {
+                self.seen.insert(node);
+                continue;
+            }
+
+            wait_for_keys_released(fd);
+            let rc = unsafe { libc::ioctl(fd, EVIOCGRAB, 1 as libc::c_int) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if verbose {
+                    eprintln!(
+                        "lnxmac: failed to grab {} ({}): {err}",
+                        name,
+                        node.path.display()
+                    );
+                }
+                continue;
+            }
+
+            if verbose {
+                eprintln!(
+                    "lnxmac: grabbed keyboard {} ({})",
+                    name,
+                    node.path.display()
+                );
+            }
+            let path = node.path.clone();
+            self.seen.insert(node);
+            grabbed.push(GrabbedKeyboard { path, name, file });
+        }
+    }
+
+    fn diff_and_prune(
+        &mut self,
+        present: &[DeviceNode],
+        existing: &HashSet<PathBuf>,
+    ) -> Vec<DeviceNode> {
+        let present_set: HashSet<&DeviceNode> = present.iter().collect();
+        self.seen.retain(|node| present_set.contains(node));
+
+        present
+            .iter()
+            .filter(|node| !existing.contains(&node.path) && !self.seen.contains(*node))
+            .cloned()
+            .collect()
+    }
+}
+
+fn list_event_nodes() -> io::Result<Vec<DeviceNode>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir("/dev/input")?.flatten() {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !fname.starts_with("event") {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        out.push(DeviceNode {
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        });
+    }
+    out.sort();
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, ino: u64) -> DeviceNode {
+        DeviceNode {
+            path: PathBuf::from(format!("/dev/input/{name}")),
+            dev: 1,
+            ino,
+        }
+    }
+
+    #[test]
+    fn scanner_skips_seen_and_existing_nodes() {
+        let mut scanner = DeviceScanner::new();
+        let n0 = node("event0", 10);
+        let n1 = node("event1", 11);
+        let present = vec![n0.clone(), n1.clone()];
+
+        let first = scanner.diff_and_prune(&present, &HashSet::new());
+        assert_eq!(first, vec![n0.clone(), n1.clone()]);
+
+        scanner.seen.insert(n0.clone());
+        let existing = HashSet::from([n1.path.clone()]);
+        let second = scanner.diff_and_prune(&present, &existing);
+        assert!(second.is_empty());
+    }
+
+    #[test]
+    fn scanner_reprobes_when_inode_changes_or_path_forgotten() {
+        let mut scanner = DeviceScanner::new();
+        let n0_old = node("event0", 10);
+        let n0_new = node("event0", 20);
+        scanner.seen.insert(n0_old.clone());
+
+        let cands = scanner.diff_and_prune(std::slice::from_ref(&n0_new), &HashSet::new());
+        assert_eq!(cands, vec![n0_new.clone()]);
+        assert!(!scanner.seen.contains(&n0_old));
+
+        scanner.seen.insert(n0_new.clone());
+        scanner.forget_path(&n0_new.path);
+        let after_forget = scanner.diff_and_prune(std::slice::from_ref(&n0_new), &HashSet::new());
+        assert_eq!(after_forget, vec![n0_new]);
+    }
+}
