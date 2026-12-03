@@ -9,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::keycode::{EV_KEY, KEY_A, KEY_LEFTALT, KEY_MAX, KEY_SPACE, KEY_Z};
+use crate::keycode::{
+    EV_KEY, EV_LED, EV_SYN, KEY_A, KEY_LEFTALT, KEY_MAX, KEY_SPACE, KEY_Z, LED_MAX, SYN_REPORT,
+};
+use crate::led::{self, LedOut, LedState};
 use crate::uinput::VIRTUAL_DEVICE_NAME;
 
 const IOC_WRITE: libc::c_ulong = 1;
@@ -56,11 +59,16 @@ pub struct GrabbedKeyboard {
     pub path: PathBuf,
     pub name: String,
     file: File,
+    led_mask: u16,
 }
 
 impl GrabbedKeyboard {
     pub fn fd(&self) -> RawFd {
         self.file.as_raw_fd()
+    }
+
+    pub fn led_mask(&self) -> u16 {
+        self.led_mask
     }
 
     pub fn read_events(&mut self, buf: &mut Vec<InputEvent>) -> io::Result<()> {
@@ -79,6 +87,9 @@ impl GrabbedKeyboard {
                 if err.kind() == io::ErrorKind::WouldBlock {
                     return Ok(());
                 }
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
                 return Err(err);
             }
             if n == 0 {
@@ -90,6 +101,62 @@ impl GrabbedKeyboard {
             let count = (n as usize) / std::mem::size_of::<InputEvent>();
             buf.extend_from_slice(&raw[..count]);
         }
+    }
+
+    pub fn write_leds(&mut self, leds: &[LedOut]) -> io::Result<()> {
+        if self.led_mask == 0 || leds.is_empty() {
+            return Ok(());
+        }
+        let filtered = LedState::filter_for_device(leds, self.led_mask);
+        if filtered.is_empty() {
+            return Ok(());
+        }
+
+        let mut raw = Vec::with_capacity(filtered.len() + 1);
+        for led in filtered {
+            raw.push(InputEvent {
+                tv_sec: 0,
+                tv_usec: 0,
+                r#type: EV_LED,
+                code: led.code,
+                value: led.value,
+            });
+        }
+        raw.push(InputEvent {
+            tv_sec: 0,
+            tv_usec: 0,
+            r#type: EV_SYN,
+            code: SYN_REPORT,
+            value: 0,
+        });
+
+        let total_bytes = std::mem::size_of_val(raw.as_slice());
+        let base_ptr = raw.as_ptr().cast::<u8>();
+        let mut offset = 0;
+        while offset < total_bytes {
+            let written = unsafe {
+                libc::write(
+                    self.file.as_raw_fd(),
+                    base_ptr.add(offset).cast::<libc::c_void>(),
+                    total_bytes - offset,
+                )
+            };
+            if written < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if written == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "short write to evdev keyboard",
+                ));
+            }
+            offset += written as usize;
+        }
+        Ok(())
     }
 }
 
@@ -199,12 +266,50 @@ pub fn discover_keyboards() -> io::Result<Vec<KeyboardInfo>> {
     Ok(out)
 }
 
+fn read_led_mask(fd: RawFd) -> u16 {
+    let mut ev_bits = [0u8; 8];
+    if unsafe { libc::ioctl(fd, eviocgbit(0, ev_bits.len()), ev_bits.as_mut_ptr()) } < 0 {
+        return 0;
+    }
+    if !bit_is_set(&ev_bits, EV_LED as usize) {
+        return 0;
+    }
+    let mut led_bits = [0u8; (LED_MAX as usize / 8) + 1];
+    if unsafe {
+        libc::ioctl(
+            fd,
+            eviocgbit(EV_LED as u8, led_bits.len()),
+            led_bits.as_mut_ptr(),
+        )
+    } < 0
+    {
+        return 0;
+    }
+    led::led_mask_from_bytes(&led_bits)
+}
+
+fn open_event_rw_or_ro(path: &Path) -> io::Result<(File, bool)> {
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => Ok((file, true)),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(path)?;
+            Ok((file, false))
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Open and exclusively grab a keyboard device.
 pub fn grab_keyboard(path: &Path) -> io::Result<GrabbedKeyboard> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
+    let (file, writable) = open_event_rw_or_ro(path)?;
     let fd = file.as_raw_fd();
     let name = read_device_name(fd).unwrap_or_else(|| path.display().to_string());
     if !is_real_keyboard(fd, &name) {
@@ -213,6 +318,7 @@ pub fn grab_keyboard(path: &Path) -> io::Result<GrabbedKeyboard> {
             format!("not a keyboard device: {name}"),
         ));
     }
+    let led_mask = if writable { read_led_mask(fd) } else { 0 };
     wait_for_keys_released(fd);
     let rc = unsafe { libc::ioctl(fd, EVIOCGRAB, 1 as libc::c_int) };
     if rc < 0 {
@@ -222,6 +328,7 @@ pub fn grab_keyboard(path: &Path) -> io::Result<GrabbedKeyboard> {
         path: path.to_path_buf(),
         name,
         file,
+        led_mask,
     })
 }
 
@@ -261,12 +368,8 @@ impl DeviceScanner {
         let candidates = self.diff_and_prune(&present, &existing);
 
         for node in candidates {
-            let file = match OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(&node.path)
-            {
-                Ok(f) => f,
+            let (file, writable) = match open_event_rw_or_ro(&node.path) {
+                Ok(opened) => opened,
                 Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
                     // udev may still be applying input-group permissions on a hotplugged device.
                     continue;
@@ -285,6 +388,7 @@ impl DeviceScanner {
                 continue;
             }
 
+            let led_mask = if writable { read_led_mask(fd) } else { 0 };
             wait_for_keys_released(fd);
             let rc = unsafe { libc::ioctl(fd, EVIOCGRAB, 1 as libc::c_int) };
             if rc < 0 {
@@ -301,14 +405,20 @@ impl DeviceScanner {
 
             if verbose {
                 eprintln!(
-                    "lnxmac: grabbed keyboard {} ({})",
+                    "lnxmac: grabbed keyboard {} ({}, leds=0x{:04x})",
                     name,
-                    node.path.display()
+                    node.path.display(),
+                    led_mask
                 );
             }
             let path = node.path.clone();
             self.seen.insert(node);
-            grabbed.push(GrabbedKeyboard { path, name, file });
+            grabbed.push(GrabbedKeyboard {
+                path,
+                name,
+                file,
+                led_mask,
+            });
         }
     }
 

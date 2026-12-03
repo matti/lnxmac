@@ -2,12 +2,13 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
 use std::time::Duration;
 
 use crate::evdev::InputEvent;
-use crate::keycode::{EV_KEY, EV_REP, EV_SYN, SYN_REPORT};
+use crate::keycode::{EV_KEY, EV_LED, EV_REP, EV_SYN, KEYBOARD_LEDS, SYN_REPORT};
 use crate::state::KeyOut;
 
 pub const VIRTUAL_DEVICE_NAME: &str = "lnxmac virtual keyboard";
@@ -27,6 +28,7 @@ const UI_DEV_DESTROY: libc::c_ulong = ioc(IOC_NONE, b'U', 2, 0);
 const UI_DEV_SETUP: libc::c_ulong = ioc(IOC_WRITE, b'U', 3, std::mem::size_of::<UinputSetup>());
 const UI_SET_EVBIT: libc::c_ulong = ioc(IOC_WRITE, b'U', 100, std::mem::size_of::<libc::c_int>());
 const UI_SET_KEYBIT: libc::c_ulong = ioc(IOC_WRITE, b'U', 101, std::mem::size_of::<libc::c_int>());
+const UI_SET_LEDBIT: libc::c_ulong = ioc(IOC_WRITE, b'U', 105, std::mem::size_of::<libc::c_int>());
 
 const BUS_VIRTUAL: u16 = 0x06;
 
@@ -53,11 +55,16 @@ pub struct VirtualKeyboard {
 
 impl VirtualKeyboard {
     pub fn create() -> io::Result<Self> {
-        let file = OpenOptions::new().write(true).open("/dev/uinput")?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open("/dev/uinput")?;
         let fd = file.as_raw_fd();
 
         ioctl_int(fd, UI_SET_EVBIT, EV_SYN as libc::c_int)?;
         ioctl_int(fd, UI_SET_EVBIT, EV_KEY as libc::c_int)?;
+        ioctl_int(fd, UI_SET_EVBIT, EV_LED as libc::c_int)?;
         ioctl_int(fd, UI_SET_EVBIT, EV_REP as libc::c_int)?;
 
         for code in 1..=248u16 {
@@ -67,6 +74,10 @@ impl VirtualKeyboard {
                 continue;
             }
             ioctl_int(fd, UI_SET_KEYBIT, code as libc::c_int)?;
+        }
+
+        for &led in KEYBOARD_LEDS {
+            ioctl_int(fd, UI_SET_LEDBIT, led as libc::c_int)?;
         }
 
         let mut name = [0u8; 80];
@@ -99,6 +110,42 @@ impl VirtualKeyboard {
         thread::sleep(Duration::from_millis(120));
 
         Ok(Self { file })
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.file.as_raw_fd()
+    }
+
+    pub fn read_events(&mut self, buf: &mut Vec<InputEvent>) -> io::Result<()> {
+        let mut raw = [InputEvent::default(); 32];
+        let byte_len = std::mem::size_of_val(&raw);
+        loop {
+            let n = unsafe {
+                libc::read(
+                    self.file.as_raw_fd(),
+                    raw.as_mut_ptr().cast::<libc::c_void>(),
+                    byte_len,
+                )
+            };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    return Ok(());
+                }
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if n == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "uinput device closed",
+                ));
+            }
+            let count = (n as usize) / std::mem::size_of::<InputEvent>();
+            buf.extend_from_slice(&raw[..count]);
+        }
     }
 
     pub fn emit_all(&mut self, events: &[KeyOut]) -> io::Result<()> {

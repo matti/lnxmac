@@ -11,6 +11,7 @@ use lnxmac::app::AppKind;
 use lnxmac::evdev::{self, DeviceScanner, GrabbedKeyboard, InputEvent};
 use lnxmac::focus;
 use lnxmac::keycode::EV_KEY;
+use lnxmac::led::{LedOut, LedState};
 use lnxmac::state::Remapper;
 use lnxmac::uinput::VirtualKeyboard;
 
@@ -49,8 +50,12 @@ Usage:
 fn cmd_check() -> ExitCode {
     let mut ok = true;
 
-    match OpenOptions::new().write(true).open("/dev/uinput") {
-        Ok(_) => println!("OK     /dev/uinput is writable"),
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/uinput")
+    {
+        Ok(_) => println!("OK     /dev/uinput is readable and writable"),
         Err(err) => {
             println!("ERROR  cannot open /dev/uinput ({err}) - run ./install.sh and re-login");
             ok = false;
@@ -112,6 +117,28 @@ fn cmd_status() -> ExitCode {
     }
 }
 
+fn forward_leds(keyboards: &mut [GrabbedKeyboard], leds: &[LedOut], verbose: bool) {
+    for kb in keyboards {
+        if let Err(err) = kb.write_leds(leds)
+            && verbose
+        {
+            eprintln!("lnxmac: failed to write LEDs to {}: {err}", kb.name);
+        }
+    }
+}
+
+fn sync_leds(keyboards: &mut [GrabbedKeyboard], led_state: &LedState, verbose: bool) {
+    for kb in keyboards {
+        let sync = led_state.sync_events(kb.led_mask());
+        if !sync.is_empty()
+            && let Err(err) = kb.write_leds(&sync)
+            && verbose
+        {
+            eprintln!("lnxmac: failed to sync LEDs to {}: {err}", kb.name);
+        }
+    }
+}
+
 fn cmd_run(verbose: bool) -> ExitCode {
     install_signal_handlers();
 
@@ -138,28 +165,34 @@ fn cmd_run(verbose: bool) -> ExitCode {
     let _watcher = focus::spawn_focus_watcher(Arc::clone(&current_app), Arc::clone(&stop), verbose);
 
     let mut remapper = Remapper::new();
+    let mut led_state = LedState::new();
     let mut events: Vec<InputEvent> = Vec::with_capacity(64);
+    let mut led_updates: Vec<LedOut> = Vec::with_capacity(8);
     let mut last_scan = Instant::now();
 
     while !STOP_FLAG.load(Ordering::Relaxed) {
         if last_scan.elapsed() >= Duration::from_secs(2) {
+            let prev_len = grabbed.len();
             scanner.attach_new_keyboards(&mut grabbed, verbose);
+            if grabbed.len() > prev_len {
+                sync_leds(&mut grabbed[prev_len..], &led_state, verbose);
+            }
             last_scan = Instant::now();
         }
 
-        if grabbed.is_empty() {
-            std::thread::sleep(Duration::from_millis(200));
-            continue;
-        }
-
-        let mut fds: Vec<libc::pollfd> = grabbed
-            .iter()
-            .map(|kb| libc::pollfd {
+        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(grabbed.len() + 1);
+        fds.push(libc::pollfd {
+            fd: vkbd.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        for kb in &grabbed {
+            fds.push(libc::pollfd {
                 fd: kb.fd(),
                 events: libc::POLLIN,
                 revents: 0,
-            })
-            .collect();
+            });
+        }
 
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 250) };
         if rc < 0 {
@@ -174,8 +207,34 @@ fn cmd_run(verbose: bool) -> ExitCode {
             continue;
         }
 
+        let uinput_revents = fds[0].revents;
+        if (uinput_revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+            eprintln!("ERROR: /dev/uinput closed unexpectedly");
+            break;
+        }
+        if (uinput_revents & libc::POLLIN) != 0 {
+            events.clear();
+            match vkbd.read_events(&mut events) {
+                Ok(()) => {
+                    led_updates.clear();
+                    for ev in &events {
+                        if let Some(led) = led_state.apply_event(ev.r#type, ev.code, ev.value) {
+                            led_updates.push(led);
+                        }
+                    }
+                    if !led_updates.is_empty() {
+                        forward_leds(&mut grabbed, &led_updates, verbose);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("ERROR: uinput read failed: {err}");
+                    break;
+                }
+            }
+        }
+
         let mut disconnected = Vec::new();
-        for (idx, pfd) in fds.iter().enumerate() {
+        for (idx, pfd) in fds[1..].iter().enumerate() {
             if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
                 disconnected.push(idx);
                 continue;

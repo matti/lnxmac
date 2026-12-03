@@ -2,8 +2,19 @@
 
 pub const EV_SYN: u16 = 0x00;
 pub const EV_KEY: u16 = 0x01;
+pub const EV_LED: u16 = 0x11;
 pub const EV_REP: u16 = 0x14;
 pub const SYN_REPORT: u16 = 0x00;
+
+pub const LED_NUML: u16 = 0x00;
+pub const LED_CAPSL: u16 = 0x01;
+pub const LED_SCROLLL: u16 = 0x02;
+pub const LED_COMPOSE: u16 = 0x03;
+pub const LED_KANA: u16 = 0x04;
+pub const LED_MAX: u16 = 0x0f;
+
+/// Standard keyboard indicator LEDs registered on the virtual uinput keyboard.
+pub const KEYBOARD_LEDS: &[u16] = &[LED_NUML, LED_CAPSL, LED_SCROLLL, LED_COMPOSE, LED_KANA];
 
 pub const KEY_ESC: u16 = 1;
 pub const KEY_1: u16 = 2;
