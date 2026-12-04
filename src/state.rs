@@ -818,10 +818,10 @@ impl Remapper {
                 mods: VirtMods::EMPTY,
                 key: KEY_F11,
             },
-            // Copy mode (Cmd+Shift+C -> Ctrl+Shift+Space)
-            KEY_C if shift => Action::Chord {
+            // Copy last command and output (Cmd+Shift+C / Cmd+Shift+L -> Ctrl+Shift+L)
+            KEY_C | KEY_L if shift => Action::Chord {
                 mods: VirtMods::ctrl_shift(),
-                key: KEY_SPACE,
+                key: KEY_L,
             },
             // Find next / previous (Cmd+G / Cmd+Shift+G -> F3 / Shift+F3)
             KEY_G if !shift => Action::Chord {
@@ -1373,6 +1373,11 @@ mod tests {
         let bc_down = r.handle_key(AppKind::Kukka, KEY_I, 1);
         assert_eq!(pressed_pairs(&bc_down), vec![(KEY_I, 1)]);
         let _ = r.handle_key(AppKind::Kukka, KEY_I, 0);
+
+        // Cmd+Shift+C -> Ctrl+Shift+L (CopyLastCommand)
+        let copy_last = r.handle_key(AppKind::Kukka, KEY_C, 1);
+        assert_eq!(pressed_pairs(&copy_last), vec![(KEY_L, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_C, 0);
         let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
 
         // Cmd+Opt+Left -> Ctrl+Shift+Super+Left (FocusPane Left)

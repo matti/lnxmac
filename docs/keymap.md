@@ -73,7 +73,7 @@ Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps dire
 | `Cmd + Left / Right` or `Cmd + Opt + Shift + 8 / 9` | `Ctrl + PageUp / PageDown` | Previous / Next tab |
 | `Cmd + Shift + Left / Right` | `Ctrl + Shift + PageUp / PageDown` | Move tab left / right |
 | `Cmd + 1..9` | `Alt + 1..9` | Select tab 1..8 / last tab |
-| `Cmd + C / V / A` / `Cmd + Shift + C` / `Cmd + Shift + A` | `Ctrl + Shift + C / V / A / Space` / `Super + Shift + A` | Copy / Paste / Select all / Copy mode / Select last output |
+| `Cmd + C / V / A` / `Cmd + Shift + C` (or `L`) / `Cmd + Shift + A` | `Ctrl + Shift + C / V / A / L` / `Super + Shift + A` | Copy / Paste / Select all / Copy last command and output / Select last output |
 | `Cmd + F` / `Cmd + Shift + F` / `Cmd + G` / `Cmd + Shift + G` | `Ctrl + Shift + F` / `Ctrl + Shift + Alt + F` / `F3` / `Shift + F3` | Find / Find globally / Find next / Find previous |
 | `Cmd + K` | `Ctrl + Shift + K` | Clear scrollback |
 | `Cmd + Up / Down` / `Cmd + Shift + Up / Down` | `Ctrl + Shift + Up / Down` / `Ctrl + Shift + Z / X` | Scroll line / Jump to previous/next prompt |
