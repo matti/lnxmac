@@ -15,6 +15,8 @@
 | `Cmd + Tab` / `Cmd + §` | `Alt + Tab` / `Alt + §` (held) | Switch applications / switch windows of same app |
 | `Cmd + Space` | `Alt + Space` | Launcher (`petlauncher`) |
 | `Cmd + H` / `Cmd + M` | `Super + H` | Minimize / hide window |
+| `Cmd + Shift + M` | `Alt + P` (Firefox) / `Ctrl + Shift + M` (other) | Switch Firefox profiles (Profiles menu) / other apps untouched |
+| `Cmd + Shift + 2` | `Ctrl + Shift + 2` | Global custom shortcut (Shotteri) |
 | `Cmd + Shift + 4` / `3` | `Print` / `Shift + Print` | GNOME screenshot UI / full screenshot |
 | `Cmd + 1..9` | `Alt + 1..9` (Firefox) / `Ctrl + 1..9` (other) | Switch browser/editor tabs |
 

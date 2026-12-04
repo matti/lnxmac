@@ -664,6 +664,13 @@ impl Remapper {
                     key: KEY_H,
                 };
             }
+            // Custom GNOME screenshot shortcut: Cmd+Shift+2 -> Ctrl+Shift+2 (Shotteri)
+            KEY_2 if shift => {
+                return Action::Chord {
+                    mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                    key: KEY_2,
+                };
+            }
             // macOS screenshots: Cmd+Shift+4 -> Print (interactive UI), Cmd+Shift+3 -> Shift+Print
             KEY_4 if shift => {
                 return Action::Chord {
@@ -714,6 +721,11 @@ impl Remapper {
             c if !shift && is_digit_1_to_9(c) && app == AppKind::Firefox => Action::Chord {
                 mods: VirtMods::alt(),
                 key: c,
+            },
+            // Profile switcher: macOS Chrome-style Cmd+Shift+M opens Firefox's Profiles menu (Alt+P).
+            KEY_M if shift && app == AppKind::Firefox => Action::Chord {
+                mods: VirtMods::alt(),
+                key: KEY_P,
             },
             // All other Cmd+key -> Ctrl+[Shift]+key (C, V, X, A, Z, S, F, T, W, Q, L, R, N, P, O, K, etc.)
             _ => Action::Chord {
@@ -1227,6 +1239,43 @@ mod tests {
     }
 
     #[test]
+    fn firefox_cmd_shift_m_opens_profiles_menu_while_gui_keeps_ctrl_shift_m() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTALT, 1);
+        let _ = r.handle_key(AppKind::Firefox, KEY_LEFTSHIFT, 1);
+
+        let ff_down = r.handle_key(AppKind::Firefox, KEY_M, 1);
+        assert_eq!(
+            pressed_pairs(&ff_down),
+            vec![
+                (KEY_LEFTCTRL, 0),
+                (KEY_LEFTSHIFT, 0),
+                (KEY_LEFTALT, 1),
+                (KEY_P, 1),
+            ]
+        );
+        let ff_up = r.handle_key(AppKind::Firefox, KEY_M, 0);
+        assert_eq!(
+            pressed_pairs(&ff_up),
+            vec![
+                (KEY_P, 0),
+                (KEY_LEFTALT, 0),
+                (KEY_LEFTCTRL, 1),
+                (KEY_LEFTSHIFT, 1),
+            ]
+        );
+
+        // Non-Firefox GUI apps keep Ctrl+Shift+M untouched (e.g. Chrome profile switcher).
+        let chrome_down = r.handle_key(AppKind::Gui, KEY_M, 1);
+        assert_eq!(pressed_pairs(&chrome_down), vec![(KEY_M, 1)]);
+        let _ = r.handle_key(AppKind::Gui, KEY_M, 0);
+
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 0);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTALT, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
     fn ctrl_k_and_cmd_backspace_emit_line_kill_sequences() {
         let mut r = Remapper::new();
         let _ = r.handle_key(AppKind::Firefox, KEY_LEFTCTRL, 1);
@@ -1363,5 +1412,27 @@ mod tests {
         let _ = r.handle_key(AppKind::Kukka, KEY_D, 0);
         let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn cmd_shift_2_emits_ctrl_shift_2_globally_including_terminals() {
+        for app in [
+            AppKind::Gui,
+            AppKind::Firefox,
+            AppKind::Terminal,
+            AppKind::Kukka,
+        ] {
+            let mut r = Remapper::new();
+            let _ = r.handle_key(app, KEY_LEFTALT, 1);
+            let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
+            let down = r.handle_key(app, KEY_2, 1);
+            assert_eq!(pressed_pairs(&down), vec![(KEY_2, 1)]);
+            assert!(r.virt.lctrl && r.virt.lshift);
+            let up = r.handle_key(app, KEY_2, 0);
+            assert_eq!(pressed_pairs(&up), vec![(KEY_2, 0)]);
+            let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
+            let _ = r.handle_key(app, KEY_LEFTALT, 0);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+        }
     }
 }
