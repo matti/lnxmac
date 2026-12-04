@@ -657,6 +657,13 @@ impl Remapper {
                     key: KEY_SPACE,
                 };
             }
+            KEY_V if shift => {
+                // Leike clipboard history is bound to <Alt>v on GNOME.
+                return Action::Chord {
+                    mods: VirtMods::alt(),
+                    key: KEY_V,
+                };
+            }
             KEY_H | KEY_M if !shift => {
                 // Hide / minimize window (GNOME minimize = <Super>h).
                 return Action::Chord {
@@ -1430,6 +1437,43 @@ mod tests {
             assert!(r.virt.lctrl && r.virt.lshift);
             let up = r.handle_key(app, KEY_2, 0);
             assert_eq!(pressed_pairs(&up), vec![(KEY_2, 0)]);
+            let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
+            let _ = r.handle_key(app, KEY_LEFTALT, 0);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+        }
+    }
+
+    #[test]
+    fn cmd_shift_v_emits_alt_v_globally_for_leike() {
+        for app in [
+            AppKind::Gui,
+            AppKind::Firefox,
+            AppKind::Terminal,
+            AppKind::Kukka,
+        ] {
+            let mut r = Remapper::new();
+            let _ = r.handle_key(app, KEY_LEFTALT, 1);
+            let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
+            let down = r.handle_key(app, KEY_V, 1);
+            assert_eq!(
+                pressed_pairs(&down),
+                vec![
+                    (KEY_LEFTCTRL, 0),
+                    (KEY_LEFTSHIFT, 0),
+                    (KEY_LEFTALT, 1),
+                    (KEY_V, 1),
+                ]
+            );
+            let up = r.handle_key(app, KEY_V, 0);
+            assert_eq!(
+                pressed_pairs(&up),
+                vec![
+                    (KEY_V, 0),
+                    (KEY_LEFTALT, 0),
+                    (KEY_LEFTCTRL, 1),
+                    (KEY_LEFTSHIFT, 1),
+                ]
+            );
             let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
             let _ = r.handle_key(app, KEY_LEFTALT, 0);
             assert_eq!(r.virt, VirtMods::EMPTY);

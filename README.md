@@ -32,4 +32,4 @@ lnxmac check
 
 ## Notes on Leike
 
-`lnxmac` intercepts `LeftAlt+C/V/X` at the kernel `evdev` layer before GNOME Shell sees `<Alt>c`/`<Alt>v`, so `Cmd+C`/`Cmd+V`/`Cmd+X` work directly everywhere (including terminals). Rebind Leike's clipboard history shortcut to another chord (for example `Super+V` via the Copilot key or `Hyper+V`).
+`lnxmac` intercepts `LeftAlt+C/V/X` at the kernel `evdev` layer before GNOME Shell sees `<Alt>c`/`<Alt>v`, so `Cmd+C`/`Cmd+V`/`Cmd+X` work directly everywhere (including terminals). `Cmd+Shift+V` (`LeftAlt+Shift+V`) is mapped globally to `Alt+V` (`<Alt>v`) to open Leike's clipboard history.
