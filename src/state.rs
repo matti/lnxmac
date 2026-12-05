@@ -671,13 +671,6 @@ impl Remapper {
                     key: KEY_H,
                 };
             }
-            // Custom GNOME screenshot shortcut: Cmd+Shift+2 -> Ctrl+Shift+2 (Shotteri)
-            KEY_2 if shift => {
-                return Action::Chord {
-                    mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
-                    key: KEY_2,
-                };
-            }
             // macOS screenshots: Cmd+Shift+4 -> Print (interactive UI), Cmd+Shift+3 -> Shift+Print
             KEY_4 if shift => {
                 return Action::Chord {
@@ -887,7 +880,13 @@ impl Remapper {
                 mods: VirtMods::ctrl_shift(),
                 key: KEY_7,
             },
-            // Swallow unmapped Cmd+<key> so accidental chords never leak to the shell.
+            // Pass unmapped Cmd+Shift+<key> through as Ctrl+Shift+<key> so any
+            // global GNOME shortcut works identically in Kukka and GUI apps.
+            _ if shift => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: code,
+            },
+            // Swallow unmapped unshifted Cmd+<key> so accidental chords never leak to the shell.
             _ => Action::Swallow,
         }
     }
@@ -916,8 +915,14 @@ impl Remapper {
                 mods: VirtMods::ctrl(),
                 key: code,
             },
-            // Swallow unmapped Cmd+<key> in terminals so accidental Cmd+D never sends Ctrl+D (EOF)
-            // and accidental Cmd+Z never suspends a foreground job.
+            // Pass unmapped Cmd+Shift+<key> through as Ctrl+Shift+<key> so any
+            // global GNOME shortcut works identically in terminals and GUI apps.
+            _ if shift => Action::Chord {
+                mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
+                key: code,
+            },
+            // Swallow unmapped unshifted Cmd+<key> in terminals so accidental Cmd+D never sends
+            // Ctrl+D (EOF) and accidental Cmd+Z never suspends a foreground job.
             _ => Action::Swallow,
         }
     }
@@ -1427,24 +1432,26 @@ mod tests {
     }
 
     #[test]
-    fn cmd_shift_2_emits_ctrl_shift_2_globally_including_terminals() {
+    fn unmapped_cmd_shift_chords_emit_ctrl_shift_globally_including_terminals() {
         for app in [
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
             AppKind::Kukka,
         ] {
-            let mut r = Remapper::new();
-            let _ = r.handle_key(app, KEY_LEFTALT, 1);
-            let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
-            let down = r.handle_key(app, KEY_2, 1);
-            assert_eq!(pressed_pairs(&down), vec![(KEY_2, 1)]);
-            assert!(r.virt.lctrl && r.virt.lshift);
-            let up = r.handle_key(app, KEY_2, 0);
-            assert_eq!(pressed_pairs(&up), vec![(KEY_2, 0)]);
-            let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
-            let _ = r.handle_key(app, KEY_LEFTALT, 0);
-            assert_eq!(r.virt, VirtMods::EMPTY);
+            for key in [KEY_1, KEY_2, KEY_R] {
+                let mut r = Remapper::new();
+                let _ = r.handle_key(app, KEY_LEFTALT, 1);
+                let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
+                let down = r.handle_key(app, key, 1);
+                assert_eq!(pressed_pairs(&down), vec![(key, 1)]);
+                assert!(r.virt.lctrl && r.virt.lshift);
+                let up = r.handle_key(app, key, 0);
+                assert_eq!(pressed_pairs(&up), vec![(key, 0)]);
+                let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
+                let _ = r.handle_key(app, KEY_LEFTALT, 0);
+                assert_eq!(r.virt, VirtMods::EMPTY);
+            }
         }
     }
 
