@@ -14,6 +14,7 @@ use lnxmac::keycode::EV_KEY;
 use lnxmac::led::{LedOut, LedState};
 use lnxmac::state::Remapper;
 use lnxmac::uinput::VirtualKeyboard;
+use lnxmac::vt;
 
 static STOP_FLAG: AtomicBool = AtomicBool::new(false);
 
@@ -264,6 +265,9 @@ fn cmd_run(verbose: bool) -> ExitCode {
                     && let Err(err) = vkbd.emit_all(&out)
                 {
                     eprintln!("ERROR: uinput write failed: {err}");
+                }
+                if let Some(vt_cmd) = remapper.take_vt_command() {
+                    vt::dispatch(vt_cmd, verbose);
                 }
             }
         }

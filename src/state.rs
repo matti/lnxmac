@@ -191,11 +191,20 @@ enum ActiveKey {
     Swallow,
 }
 
+/// Direct virtual terminal switch request emitted by the remapper state machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VtCommand {
+    SwitchTo(u32),
+    Previous,
+    Next,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
     Chord { mods: VirtMods, key: u16 },
     Sequence(&'static [(VirtMods, u16)]),
     Switcher { key: u16 },
+    Vt(VtCommand),
     Swallow,
 }
 
@@ -234,11 +243,19 @@ pub struct Remapper {
 
     // Active non-modifier physical keys -> what we emitted for them
     active: HashMap<u16, ActiveKey>,
+
+    // Pending VT switch requested by the latest key press
+    pending_vt: Option<VtCommand>,
 }
 
 impl Remapper {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Take any pending VT switch command produced by the latest `handle_key` call.
+    pub fn take_vt_command(&mut self) -> Option<VtCommand> {
+        self.pending_vt.take()
     }
 
     fn phys_shift(&self) -> bool {
@@ -440,6 +457,13 @@ impl Remapper {
                 out.push(KeyOut::press(key));
                 self.active.insert(code, ActiveKey::Switcher { key });
             }
+            Action::Vt(cmd) => {
+                // Release virtual modifiers cleanly before switching VTs so the outgoing
+                // session never sees stuck Ctrl/Alt keys.
+                self.sync_mods(VirtMods::EMPTY, out);
+                self.pending_vt = Some(cmd);
+                self.active.insert(code, ActiveKey::Swallow);
+            }
             Action::Swallow => {
                 self.active.insert(code, ActiveKey::Swallow);
             }
@@ -496,6 +520,22 @@ impl Remapper {
                 mods: self.resting_mods(),
                 key: code,
             };
+        }
+
+        // Global VT switching (handled directly via logind, bypassing GNOME/Wayland):
+        // - Physical Ctrl + Alt (LeftMeta) + F1..F12 -> direct jump to vt1..vt12
+        // - Physical Ctrl + Left / Right (macOS Mission Control style) -> previous / next VT
+        let phys_ctrl = self.phys_lctrl || self.phys_rctrl;
+        if phys_ctrl && !self.phys_lalt && !self.phys_rmeta && !shift {
+            if self.phys_lmeta {
+                if let Some(vt) = f_key_to_vt(code) {
+                    return Action::Vt(VtCommand::SwitchTo(vt));
+                }
+            } else if code == KEY_LEFT {
+                return Action::Vt(VtCommand::Previous);
+            } else if code == KEY_RIGHT {
+                return Action::Vt(VtCommand::Next);
+            }
         }
 
         // Option + Cmd (LeftMeta + LeftAlt) combos (DevTools, browser tab nav, Kukka pane nav).
@@ -1488,6 +1528,61 @@ mod tests {
             );
             let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
             let _ = r.handle_key(app, KEY_LEFTALT, 0);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+        }
+    }
+
+    #[test]
+    fn ctrl_left_right_switches_vt_globally_and_releases_virtual_ctrl() {
+        for app in [
+            AppKind::Gui,
+            AppKind::Firefox,
+            AppKind::Terminal,
+            AppKind::Kukka,
+            AppKind::Emacs,
+        ] {
+            let mut r = Remapper::new();
+            let _ = r.handle_key(app, KEY_LEFTCTRL, 1);
+
+            let right_down = r.handle_key(app, KEY_RIGHT, 1);
+            assert_eq!(r.take_vt_command(), Some(VtCommand::Next));
+            assert_eq!(pressed_pairs(&right_down), vec![(KEY_LEFTCTRL, 0)]);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+
+            let right_up = r.handle_key(app, KEY_RIGHT, 0);
+            assert!(right_up.is_empty());
+
+            // Repeating with Ctrl still held should trigger again.
+            let left_down = r.handle_key(app, KEY_LEFT, 1);
+            assert_eq!(r.take_vt_command(), Some(VtCommand::Previous));
+            assert!(left_down.is_empty());
+            let _ = r.handle_key(app, KEY_LEFT, 0);
+
+            let ctrl_up = r.handle_key(app, KEY_LEFTCTRL, 0);
+            assert!(ctrl_up.is_empty());
+            assert_eq!(r.virt, VirtMods::EMPTY);
+        }
+    }
+
+    #[test]
+    fn ctrl_alt_f_keys_jump_directly_to_vt_even_in_kukka() {
+        for app in [AppKind::Gui, AppKind::Kukka, AppKind::Terminal] {
+            let mut r = Remapper::new();
+            let _ = r.handle_key(app, KEY_LEFTCTRL, 1);
+            let _ = r.handle_key(app, KEY_LEFTMETA, 1); // physical Alt keycap
+
+            let f1 = r.handle_key(app, KEY_F1, 1);
+            assert_eq!(r.take_vt_command(), Some(VtCommand::SwitchTo(1)));
+            assert_eq!(pressed_pairs(&f1), vec![(KEY_LEFTCTRL, 0)]);
+            let _ = r.handle_key(app, KEY_F1, 0);
+
+            let f3 = r.handle_key(app, KEY_F3, 1);
+            assert_eq!(r.take_vt_command(), Some(VtCommand::SwitchTo(3)));
+            assert!(f3.is_empty());
+            let _ = r.handle_key(app, KEY_F3, 0);
+
+            let _ = r.handle_key(app, KEY_LEFTMETA, 0);
+            let _ = r.handle_key(app, KEY_LEFTCTRL, 0);
             assert_eq!(r.virt, VirtMods::EMPTY);
         }
     }

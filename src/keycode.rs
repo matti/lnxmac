@@ -84,11 +84,19 @@ pub const KEY_SPACE: u16 = 57;
 pub const KEY_CAPSLOCK: u16 = 58;
 
 pub const KEY_F1: u16 = 59;
+pub const KEY_F2: u16 = 60;
 pub const KEY_F3: u16 = 61;
 pub const KEY_F4: u16 = 62;
+pub const KEY_F5: u16 = 63;
+pub const KEY_F6: u16 = 64;
+pub const KEY_F7: u16 = 65;
+pub const KEY_F8: u16 = 66;
+pub const KEY_F9: u16 = 67;
+pub const KEY_F10: u16 = 68;
 /// Physical `<LSGT>`: `< / > / |` on Finnish ISO layout.
 pub const KEY_102ND: u16 = 86;
 pub const KEY_F11: u16 = 87;
+pub const KEY_F12: u16 = 88;
 
 pub const KEY_RIGHTCTRL: u16 = 97;
 pub const KEY_SYSRQ: u16 = 99;
@@ -111,4 +119,22 @@ pub const KEY_MAX: u16 = 0x2ff;
 
 pub fn is_digit_1_to_9(code: u16) -> bool {
     (KEY_1..=KEY_9).contains(&code)
+}
+
+pub fn f_key_to_vt(code: u16) -> Option<u32> {
+    match code {
+        KEY_F1 => Some(1),
+        KEY_F2 => Some(2),
+        KEY_F3 => Some(3),
+        KEY_F4 => Some(4),
+        KEY_F5 => Some(5),
+        KEY_F6 => Some(6),
+        KEY_F7 => Some(7),
+        KEY_F8 => Some(8),
+        KEY_F9 => Some(9),
+        KEY_F10 => Some(10),
+        KEY_F11 => Some(11),
+        KEY_F12 => Some(12),
+        _ => None,
+    }
 }

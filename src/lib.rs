@@ -5,3 +5,4 @@ pub mod keycode;
 pub mod led;
 pub mod state;
 pub mod uinput;
+pub mod vt;
