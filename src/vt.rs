@@ -11,7 +11,7 @@ use crate::state::VtCommand;
 
 pub const ACTIVE_VT_PATH: &str = "/sys/class/tty/tty0/active";
 pub const MIN_CYCLE_VT: u32 = 2;
-pub const MAX_CYCLE_VT: u32 = 9;
+pub const MAX_CYCLE_VT: u32 = 10;
 
 /// Parse the active VT number from `/sys/class/tty/tty0/active` (e.g. `"tty2\n"` -> `Some(2)`).
 pub fn parse_active_vt(content: &str) -> Option<u32> {
@@ -23,26 +23,25 @@ pub fn parse_active_vt(content: &str) -> Option<u32> {
 
 /// Compute the destination VT for `cmd` given the currently active VT.
 ///
-/// `Previous` and `Next` move within `MIN_CYCLE_VT..=MAX_CYCLE_VT` (`vt2..=vt9`) so
-/// left/right navigation does not accidentally enter `vt1` (GDM / blank), while
-/// pressing `Next` from `vt1` steps back into `vt2`.
+/// `Previous` and `Next` wrap around within `MIN_CYCLE_VT..=MAX_CYCLE_VT` (`vt2..=vt10`)
+/// so left/right navigation never enters `vt1` (GDM / blank): `Previous` from `vt2`
+/// wraps to `vt10` and `Next` from `vt10` wraps to `vt2`. From outside the cycle range
+/// (such as `vt1` or `vt11..=vt12`), `Next` enters at `vt2` and `Previous` enters at `vt10`.
 pub fn target_vt(current: u32, cmd: VtCommand) -> Option<u32> {
     match cmd {
         VtCommand::SwitchTo(vt) => (1..=12).contains(&vt).then_some(vt),
         VtCommand::Previous => {
-            if current > MIN_CYCLE_VT {
+            if ((MIN_CYCLE_VT + 1)..=MAX_CYCLE_VT).contains(&current) {
                 Some(current - 1)
             } else {
-                None
+                Some(MAX_CYCLE_VT)
             }
         }
         VtCommand::Next => {
-            if current < MIN_CYCLE_VT {
-                Some(MIN_CYCLE_VT)
-            } else if current < MAX_CYCLE_VT {
+            if (MIN_CYCLE_VT..MAX_CYCLE_VT).contains(&current) {
                 Some(current + 1)
             } else {
-                None
+                Some(MIN_CYCLE_VT)
             }
         }
     }
@@ -129,14 +128,19 @@ mod tests {
     }
 
     #[test]
-    fn mission_control_vt_cycling_clamps_to_vt2_through_vt9() {
-        assert_eq!(target_vt(2, VtCommand::Previous), None);
+    fn mission_control_vt_cycling_wraps_across_vt2_through_vt10() {
+        assert_eq!(target_vt(2, VtCommand::Previous), Some(10));
         assert_eq!(target_vt(3, VtCommand::Previous), Some(2));
+        assert_eq!(target_vt(10, VtCommand::Previous), Some(9));
         assert_eq!(target_vt(2, VtCommand::Next), Some(3));
         assert_eq!(target_vt(8, VtCommand::Next), Some(9));
-        assert_eq!(target_vt(9, VtCommand::Next), None);
-        // Escape vt1 cleanly with Ctrl+Right.
+        assert_eq!(target_vt(9, VtCommand::Next), Some(10));
+        assert_eq!(target_vt(10, VtCommand::Next), Some(2));
+        // Escape out-of-range VTs cleanly back into vt2..=vt10.
         assert_eq!(target_vt(1, VtCommand::Next), Some(2));
-        assert_eq!(target_vt(1, VtCommand::Previous), None);
+        assert_eq!(target_vt(1, VtCommand::Previous), Some(10));
+        assert_eq!(target_vt(11, VtCommand::Next), Some(2));
+        assert_eq!(target_vt(11, VtCommand::Previous), Some(10));
+        assert_eq!(target_vt(12, VtCommand::Previous), Some(10));
     }
 }
