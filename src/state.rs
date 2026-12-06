@@ -197,6 +197,8 @@ pub enum VtCommand {
     SwitchTo(u32),
     Previous,
     Next,
+    Surface,
+    Return,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,6 +527,8 @@ impl Remapper {
         // Global VT switching (handled directly via logind, bypassing GNOME/Wayland):
         // - Physical Ctrl + Alt (LeftMeta) + F1..F12 -> direct jump to vt1..vt12
         // - Physical Ctrl + Left / Right (macOS Mission Control style) -> previous / next VT
+        // - Physical Ctrl + Up -> surface to Wayland (vt2) from any VT
+        // - Physical Ctrl + Down -> return from Wayland (vt2) to the VT we surfaced from
         let phys_ctrl = self.phys_lctrl || self.phys_rctrl;
         if phys_ctrl && !self.phys_lalt && !self.phys_rmeta && !shift {
             if self.phys_lmeta {
@@ -535,6 +539,10 @@ impl Remapper {
                 return Action::Vt(VtCommand::Previous);
             } else if code == KEY_RIGHT {
                 return Action::Vt(VtCommand::Next);
+            } else if code == KEY_UP {
+                return Action::Vt(VtCommand::Surface);
+            } else if code == KEY_DOWN {
+                return Action::Vt(VtCommand::Return);
             }
         }
 
@@ -1585,5 +1593,58 @@ mod tests {
             let _ = r.handle_key(app, KEY_LEFTCTRL, 0);
             assert_eq!(r.virt, VirtMods::EMPTY);
         }
+    }
+
+    #[test]
+    fn ctrl_up_and_down_surface_and_return_globally_without_affecting_other_chords() {
+        for app in [
+            AppKind::Gui,
+            AppKind::Firefox,
+            AppKind::Terminal,
+            AppKind::Kukka,
+            AppKind::Emacs,
+        ] {
+            for ctrl_key in [KEY_LEFTCTRL, KEY_RIGHTCTRL] {
+                let mut r = Remapper::new();
+                let _ = r.handle_key(app, ctrl_key, 1);
+
+                let up_down = r.handle_key(app, KEY_UP, 1);
+                assert_eq!(r.take_vt_command(), Some(VtCommand::Surface));
+                assert_eq!(pressed_pairs(&up_down), vec![(ctrl_key, 0)]);
+                assert_eq!(r.virt, VirtMods::EMPTY);
+                // Repeat and release are swallowed.
+                assert!(r.handle_key(app, KEY_UP, 2).is_empty());
+                assert_eq!(r.take_vt_command(), None);
+                assert!(r.handle_key(app, KEY_UP, 0).is_empty());
+
+                // Ctrl+Down while Ctrl is still held triggers Return.
+                let down_press = r.handle_key(app, KEY_DOWN, 1);
+                assert_eq!(r.take_vt_command(), Some(VtCommand::Return));
+                assert!(down_press.is_empty());
+                assert!(r.handle_key(app, KEY_DOWN, 0).is_empty());
+
+                let ctrl_up = r.handle_key(app, ctrl_key, 0);
+                assert!(ctrl_up.is_empty());
+                assert_eq!(r.virt, VirtMods::EMPTY);
+            }
+        }
+
+        // Ctrl+Shift+Up/Down and Cmd+Ctrl+Up/Down must NOT trigger VT surface/return.
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 1);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 1);
+        let _ = r.handle_key(AppKind::Kukka, KEY_UP, 1);
+        assert_eq!(r.take_vt_command(), None);
+        let _ = r.handle_key(AppKind::Kukka, KEY_UP, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
+
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 1); // Cmd+Ctrl+Up (Kukka resize)
+        let resize = r.handle_key(AppKind::Kukka, KEY_UP, 1);
+        assert_eq!(r.take_vt_command(), None);
+        assert_eq!(pressed_pairs(&resize), vec![(KEY_LEFTMETA, 1), (KEY_UP, 1)]);
+        let _ = r.handle_key(AppKind::Kukka, KEY_UP, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 0);
+        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
     }
 }

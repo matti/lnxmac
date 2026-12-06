@@ -100,3 +100,12 @@ Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps dire
 | `Opt + ¨` | `AltGr + ¨` | `~` (dead tilde) |
 | `Opt + -` | `AltGr + -` | en dash |
 | `Opt + Shift + -` | `AltGr + Shift + M` | em dash |
+
+## Global VT switching (direct via `systemd-logind`, works on every VT)
+
+| Physical | Effect |
+|---|---|
+| `Ctrl + Left / Right` | Previous / next VT (wraps across `vt2..=vt10`) |
+| `Ctrl + Up` | Surface to Wayland (`vt2`) from any VT (remembers origin VT) |
+| `Ctrl + Down` | Return from Wayland (`vt2`) to the VT you surfaced from |
+| `Ctrl + Alt + F1..F12` | Direct jump to `vt1..vt12` |

@@ -167,6 +167,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
 
     let mut remapper = Remapper::new();
     let mut led_state = LedState::new();
+    let vt_switcher = vt::VtSwitcher::spawn(verbose);
     let mut events: Vec<InputEvent> = Vec::with_capacity(64);
     let mut led_updates: Vec<LedOut> = Vec::with_capacity(8);
     let mut last_scan = Instant::now();
@@ -267,7 +268,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
                     eprintln!("ERROR: uinput write failed: {err}");
                 }
                 if let Some(vt_cmd) = remapper.take_vt_command() {
-                    vt::dispatch(vt_cmd, verbose);
+                    vt_switcher.dispatch(vt_cmd);
                 }
             }
         }
