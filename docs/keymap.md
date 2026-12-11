@@ -13,8 +13,8 @@
 | `Cmd + Backspace` | `Shift+Home, Backspace` | Delete to start of line |
 | `Cmd + Delete` | `Shift+End, Delete` | Delete to end of line |
 | `Cmd + Tab` / `Cmd + §` | `Alt + Tab` / `Alt + §` (held) | Switch applications / switch windows of same app |
-| `Cmd + Space` | `Alt + Space` | Launcher (`petlauncher`) |
-| `Cmd + Shift + V` | `Alt + V` | Clipboard history (`leike`) |
+| `Cmd + Space` | `Ctrl + Alt + Space` | Launcher (`petlauncher`) |
+| `Cmd + Shift + V` | `Ctrl + Alt + V` | Clipboard history (`leike`) |
 | `Cmd + H` / `Cmd + M` | `Super + H` | Minimize / hide window |
 | `Cmd + Shift + M` | `Alt + P` (Firefox) / `Ctrl + Shift + M` (other) | Switch Firefox profiles (Profiles menu) / other apps untouched |
 | `Cmd + Shift + 2` | `Ctrl + Shift + 2` | Global custom shortcut (Shotteri) |

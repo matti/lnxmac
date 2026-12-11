@@ -699,16 +699,18 @@ impl Remapper {
         match code {
             KEY_TAB | KEY_GRAVE => return Action::Switcher { key: code },
             KEY_SPACE if !shift => {
-                // Petlauncher is bound to <Alt>space on GNOME.
+                // Petlauncher is bound to <Control><Alt>space on GNOME so apps with Alt-tap menu
+                // bars (e.g. Kukka, Firefox) never see a bare Alt tap when Mutter consumes Space
+                // asynchronously.
                 return Action::Chord {
-                    mods: VirtMods::alt(),
+                    mods: VirtMods::ctrl_alt(),
                     key: KEY_SPACE,
                 };
             }
             KEY_V if shift => {
-                // Leike clipboard history is bound to <Alt>v on GNOME.
+                // Leike clipboard history is bound to <Control><Alt>v on GNOME for the same reason.
                 return Action::Chord {
-                    mods: VirtMods::alt(),
+                    mods: VirtMods::ctrl_alt(),
                     key: KEY_V,
                 };
             }
@@ -1504,12 +1506,13 @@ mod tests {
     }
 
     #[test]
-    fn cmd_shift_v_emits_alt_v_globally_for_leike() {
+    fn cmd_shift_v_emits_ctrl_alt_v_globally_for_leike() {
         for app in [
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
             AppKind::Kukka,
+            AppKind::Emacs,
         ] {
             let mut r = Remapper::new();
             let _ = r.handle_key(app, KEY_LEFTALT, 1);
@@ -1517,25 +1520,55 @@ mod tests {
             let down = r.handle_key(app, KEY_V, 1);
             assert_eq!(
                 pressed_pairs(&down),
-                vec![
-                    (KEY_LEFTCTRL, 0),
-                    (KEY_LEFTSHIFT, 0),
-                    (KEY_LEFTALT, 1),
-                    (KEY_V, 1),
-                ]
+                vec![(KEY_LEFTSHIFT, 0), (KEY_LEFTALT, 1), (KEY_V, 1)]
             );
+            assert!(r.virt.lctrl && r.virt.lalt && !r.virt.lshift);
             let up = r.handle_key(app, KEY_V, 0);
             assert_eq!(
                 pressed_pairs(&up),
-                vec![
-                    (KEY_V, 0),
-                    (KEY_LEFTALT, 0),
-                    (KEY_LEFTCTRL, 1),
-                    (KEY_LEFTSHIFT, 1),
-                ]
+                vec![(KEY_V, 0), (KEY_LEFTALT, 0), (KEY_LEFTSHIFT, 1)]
             );
+            assert!(r.virt.lctrl && !r.virt.lalt && r.virt.lshift);
             let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
             let _ = r.handle_key(app, KEY_LEFTALT, 0);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+        }
+    }
+
+    #[test]
+    fn cmd_space_emits_ctrl_alt_space_globally_for_petlauncher() {
+        for app in [
+            AppKind::Gui,
+            AppKind::Firefox,
+            AppKind::Terminal,
+            AppKind::Kukka,
+            AppKind::Emacs,
+        ] {
+            let mut r = Remapper::new();
+            let _ = r.handle_key(app, KEY_LEFTALT, 1);
+            assert!(r.virt.lctrl);
+
+            let down = r.handle_key(app, KEY_SPACE, 1);
+            assert_eq!(pressed_pairs(&down), vec![(KEY_LEFTALT, 1), (KEY_SPACE, 1)]);
+            assert!(r.virt.lctrl && r.virt.lalt);
+
+            let up = r.handle_key(app, KEY_SPACE, 0);
+            assert_eq!(pressed_pairs(&up), vec![(KEY_SPACE, 0), (KEY_LEFTALT, 0)]);
+            assert!(r.virt.lctrl && !r.virt.lalt);
+
+            let _ = r.handle_key(app, KEY_LEFTALT, 0);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+
+            // Releasing Cmd before Space releases Ctrl+Alt together cleanly.
+            let _ = r.handle_key(app, KEY_LEFTALT, 1);
+            let _ = r.handle_key(app, KEY_SPACE, 1);
+            let cmd_up = r.handle_key(app, KEY_LEFTALT, 0);
+            assert_eq!(
+                pressed_pairs(&cmd_up),
+                vec![(KEY_LEFTCTRL, 0), (KEY_LEFTALT, 0)]
+            );
+            let space_up = r.handle_key(app, KEY_SPACE, 0);
+            assert_eq!(pressed_pairs(&space_up), vec![(KEY_SPACE, 0)]);
             assert_eq!(r.virt, VirtMods::EMPTY);
         }
     }
