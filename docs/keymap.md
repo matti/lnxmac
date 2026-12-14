@@ -1,5 +1,16 @@
 # Keymap reference
 
+## Screen lock
+
+Press the ThinkPad F12/star key twice less than 350 ms apart to lock GNOME on the second press.
+Either Fn mode works. Release the key between presses and leave other keys up.
+An ordinary F12 tap waits up to 350 ms so a double tap does not open developer tools.
+Modified F12 shortcuts still go through immediately.
+
+The star sends `KEY_BOOKMARKS` on `ThinkPad Extra Buttons`. lnxmac observes this device
+without grabbing it, so applications can still receive the star events and the desktop
+keeps handling the other hotkeys and switches.
+
 ## GUI applications (Firefox, Chromium, VS Code, GTK, Qt, Electron)
 
 ### Command (physical Left Alt)

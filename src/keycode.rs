@@ -112,6 +112,7 @@ pub const KEY_PAGEDOWN: u16 = 109;
 pub const KEY_DELETE: u16 = 111;
 pub const KEY_LEFTMETA: u16 = 125;
 pub const KEY_RIGHTMETA: u16 = 126;
+pub const KEY_BOOKMARKS: u16 = 156;
 pub const KEY_F23: u16 = 193;
 
 /// Maximum keycode we register on the virtual uinput keyboard (`KEY_MAX`).

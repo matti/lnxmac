@@ -7,12 +7,13 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::keycode::{
     EV_KEY, EV_LED, EV_SYN, KEY_A, KEY_LEFTALT, KEY_MAX, KEY_SPACE, KEY_Z, LED_MAX, SYN_REPORT,
 };
 use crate::led::{self, LedOut, LedState};
+use crate::state::InputSource;
 use crate::uinput::VIRTUAL_DEVICE_NAME;
 
 const IOC_WRITE: libc::c_ulong = 1;
@@ -49,20 +50,28 @@ pub struct InputEvent {
     pub value: i32,
 }
 
+impl InputEvent {
+    /// evdev defaults to CLOCK_REALTIME. Preserve the spacing of queued events.
+    pub fn timestamp(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::new(self.tv_sec as u64, self.tv_usec as u32 * 1000)
+    }
+}
+
 #[derive(Debug)]
 pub struct KeyboardInfo {
     pub path: PathBuf,
     pub name: String,
 }
 
-pub struct GrabbedKeyboard {
+pub struct KeyboardDevice {
+    pub source: InputSource,
     pub path: PathBuf,
     pub name: String,
     file: File,
     led_mask: u16,
 }
 
-impl GrabbedKeyboard {
+impl KeyboardDevice {
     pub fn fd(&self) -> RawFd {
         self.file.as_raw_fd()
     }
@@ -160,8 +169,11 @@ impl GrabbedKeyboard {
     }
 }
 
-impl Drop for GrabbedKeyboard {
+impl Drop for KeyboardDevice {
     fn drop(&mut self) {
+        if self.source == InputSource::ThinkPadButtons {
+            return;
+        }
         unsafe {
             let _ = libc::ioctl(self.file.as_raw_fd(), EVIOCGRAB, 0 as libc::c_int);
         }
@@ -308,7 +320,7 @@ fn open_event_rw_or_ro(path: &Path) -> io::Result<(File, bool)> {
 }
 
 /// Open and exclusively grab a keyboard device.
-pub fn grab_keyboard(path: &Path) -> io::Result<GrabbedKeyboard> {
+pub fn grab_keyboard(path: &Path) -> io::Result<KeyboardDevice> {
     let (file, writable) = open_event_rw_or_ro(path)?;
     let fd = file.as_raw_fd();
     let name = read_device_name(fd).unwrap_or_else(|| path.display().to_string());
@@ -324,7 +336,8 @@ pub fn grab_keyboard(path: &Path) -> io::Result<GrabbedKeyboard> {
     if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(GrabbedKeyboard {
+    Ok(KeyboardDevice {
+        source: InputSource::Keyboard,
         path: path.to_path_buf(),
         name,
         file,
@@ -352,19 +365,19 @@ impl DeviceScanner {
         Self::default()
     }
 
-    /// Forget a device path (e.g. after a grabbed keyboard disconnects) so it will
+    /// Forget a device path (e.g. after a keyboard disconnects) so it will
     /// be probed again if it reappears.
     pub fn forget_path(&mut self, path: &Path) {
         self.seen.retain(|node| node.path != path);
     }
 
-    /// Grab any newly plugged-in keyboards that are not already in `grabbed`.
-    pub fn attach_new_keyboards(&mut self, grabbed: &mut Vec<GrabbedKeyboard>, verbose: bool) {
+    /// Grab new keyboards and passively monitor ThinkPad hotkeys.
+    pub fn attach_new_keyboards(&mut self, devices: &mut Vec<KeyboardDevice>, verbose: bool) {
         let Ok(present) = list_event_nodes() else {
             return;
         };
 
-        let existing: HashSet<PathBuf> = grabbed.iter().map(|k| k.path.clone()).collect();
+        let existing: HashSet<PathBuf> = devices.iter().map(|k| k.path.clone()).collect();
         let candidates = self.diff_and_prune(&present, &existing);
 
         for node in candidates {
@@ -383,6 +396,19 @@ impl DeviceScanner {
                 continue;
             };
 
+            // This device also carries power and radio switches. Leave it available
+            // to the desktop and never forward its events through uinput.
+            if name == "ThinkPad Extra Buttons" {
+                devices.push(KeyboardDevice {
+                    source: InputSource::ThinkPadButtons,
+                    path: node.path.clone(),
+                    name,
+                    file,
+                    led_mask: 0,
+                });
+                self.seen.insert(node);
+                continue;
+            }
             if !is_real_keyboard(fd, &name) {
                 self.seen.insert(node);
                 continue;
@@ -413,7 +439,8 @@ impl DeviceScanner {
             }
             let path = node.path.clone();
             self.seen.insert(node);
-            grabbed.push(GrabbedKeyboard {
+            devices.push(KeyboardDevice {
+                source: InputSource::Keyboard,
                 path,
                 name,
                 file,

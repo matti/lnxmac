@@ -2,17 +2,17 @@
 
 use std::env;
 use std::fs::OpenOptions;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use lnxmac::app::AppKind;
-use lnxmac::evdev::{self, DeviceScanner, GrabbedKeyboard, InputEvent};
+use lnxmac::evdev::{self, DeviceScanner, InputEvent, KeyboardDevice};
 use lnxmac::focus;
 use lnxmac::keycode::EV_KEY;
 use lnxmac::led::{LedOut, LedState};
-use lnxmac::state::Remapper;
+use lnxmac::state::{InputSource, Remapper};
 use lnxmac::uinput::VirtualKeyboard;
 use lnxmac::vt;
 
@@ -118,7 +118,7 @@ fn cmd_status() -> ExitCode {
     }
 }
 
-fn forward_leds(keyboards: &mut [GrabbedKeyboard], leds: &[LedOut], verbose: bool) {
+fn forward_leds(keyboards: &mut [KeyboardDevice], leds: &[LedOut], verbose: bool) {
     for kb in keyboards {
         if let Err(err) = kb.write_leds(leds)
             && verbose
@@ -128,7 +128,7 @@ fn forward_leds(keyboards: &mut [GrabbedKeyboard], leds: &[LedOut], verbose: boo
     }
 }
 
-fn sync_leds(keyboards: &mut [GrabbedKeyboard], led_state: &LedState, verbose: bool) {
+fn sync_leds(keyboards: &mut [KeyboardDevice], led_state: &LedState, verbose: bool) {
     for kb in keyboards {
         let sync = led_state.sync_events(kb.led_mask());
         if !sync.is_empty()
@@ -137,6 +137,36 @@ fn sync_leds(keyboards: &mut [GrabbedKeyboard], led_state: &LedState, verbose: b
         {
             eprintln!("lnxmac: failed to sync LEDs to {}: {err}", kb.name);
         }
+    }
+}
+
+fn request_screen_lock() {
+    // Keep serving the grabbed keyboard even if GNOME is slow to respond.
+    if let Err(err) = std::thread::Builder::new().spawn(|| {
+        let result = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--timeout",
+                "3",
+                "--dest",
+                "org.gnome.ScreenSaver",
+                "--object-path",
+                "/org/gnome/ScreenSaver",
+                "--method",
+                "org.gnome.ScreenSaver.Lock",
+            ])
+            .output();
+        match result {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => eprintln!(
+                "lnxmac: screen lock failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            Err(err) => eprintln!("lnxmac: failed to run gdbus for screen lock: {err}"),
+        }
+    }) {
+        eprintln!("lnxmac: cannot start screen lock worker: {err}");
     }
 }
 
@@ -153,12 +183,12 @@ fn cmd_run(verbose: bool) -> ExitCode {
     };
 
     let mut scanner = DeviceScanner::new();
-    let mut grabbed: Vec<GrabbedKeyboard> = Vec::new();
-    scanner.attach_new_keyboards(&mut grabbed, verbose);
-    if grabbed.is_empty() {
+    let mut devices: Vec<KeyboardDevice> = Vec::new();
+    scanner.attach_new_keyboards(&mut devices, verbose);
+    if !devices.iter().any(|d| d.source == InputSource::Keyboard) {
         eprintln!("NOTE: no keyboards found yet, waiting for devices...");
     } else if verbose {
-        eprintln!("lnxmac: running ({} keyboard(s))", grabbed.len());
+        eprintln!("lnxmac: running ({} input device(s))", devices.len());
     }
 
     let current_app = Arc::new(AtomicU8::new(AppKind::Gui as u8));
@@ -174,21 +204,21 @@ fn cmd_run(verbose: bool) -> ExitCode {
 
     while !STOP_FLAG.load(Ordering::Relaxed) {
         if last_scan.elapsed() >= Duration::from_secs(2) {
-            let prev_len = grabbed.len();
-            scanner.attach_new_keyboards(&mut grabbed, verbose);
-            if grabbed.len() > prev_len {
-                sync_leds(&mut grabbed[prev_len..], &led_state, verbose);
+            let prev_len = devices.len();
+            scanner.attach_new_keyboards(&mut devices, verbose);
+            if devices.len() > prev_len {
+                sync_leds(&mut devices[prev_len..], &led_state, verbose);
             }
             last_scan = Instant::now();
         }
 
-        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(grabbed.len() + 1);
+        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(devices.len() + 1);
         fds.push(libc::pollfd {
             fd: vkbd.fd(),
             events: libc::POLLIN,
             revents: 0,
         });
-        for kb in &grabbed {
+        for kb in &devices {
             fds.push(libc::pollfd {
                 fd: kb.fd(),
                 events: libc::POLLIN,
@@ -196,7 +226,12 @@ fn cmd_run(verbose: bool) -> ExitCode {
             });
         }
 
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 250) };
+        let timeout = remapper
+            .lock_window_left(SystemTime::now())
+            .map_or(250, |left| {
+                left.as_nanos().div_ceil(1_000_000).min(250) as i32
+            });
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if rc < 0 {
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -204,9 +239,6 @@ fn cmd_run(verbose: bool) -> ExitCode {
             }
             eprintln!("ERROR: poll failed: {err}");
             break;
-        }
-        if rc == 0 {
-            continue;
         }
 
         let uinput_revents = fds[0].revents;
@@ -225,7 +257,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
                         }
                     }
                     if !led_updates.is_empty() {
-                        forward_leds(&mut grabbed, &led_updates, verbose);
+                        forward_leds(&mut devices, &led_updates, verbose);
                     }
                 }
                 Err(err) => {
@@ -245,11 +277,11 @@ fn cmd_run(verbose: bool) -> ExitCode {
                 continue;
             }
             events.clear();
-            if let Err(err) = grabbed[idx].read_events(&mut events) {
+            if let Err(err) = devices[idx].read_events(&mut events) {
                 if verbose {
                     eprintln!(
                         "lnxmac: keyboard disconnected ({}): {err}",
-                        grabbed[idx].name
+                        devices[idx].name
                     );
                 }
                 disconnected.push(idx);
@@ -261,10 +293,17 @@ fn cmd_run(verbose: bool) -> ExitCode {
                 if ev.r#type != EV_KEY {
                     continue;
                 }
-                let out = remapper.handle_key(app, ev.code, ev.value);
-                if !out.is_empty()
-                    && let Err(err) = vkbd.emit_all(&out)
-                {
+                let (out, lock) = remapper.handle_input(
+                    app,
+                    devices[idx].source,
+                    ev.code,
+                    ev.value,
+                    ev.timestamp(),
+                );
+                if lock {
+                    request_screen_lock();
+                }
+                if let Err(err) = vkbd.emit_all(&out) {
                     eprintln!("ERROR: uinput write failed: {err}");
                 }
                 if let Some(vt_cmd) = remapper.take_vt_command() {
@@ -273,8 +312,12 @@ fn cmd_run(verbose: bool) -> ExitCode {
             }
         }
 
+        if let Err(err) = vkbd.emit_all(&remapper.expire_tap(SystemTime::now())) {
+            eprintln!("ERROR: uinput write failed: {err}");
+        }
+
         for idx in disconnected.into_iter().rev() {
-            let removed = grabbed.remove(idx);
+            let removed = devices.remove(idx);
             scanner.forget_path(&removed.path);
         }
     }
@@ -282,7 +325,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
     stop.store(true, Ordering::Relaxed);
     let cleanup = remapper.release_all();
     let _ = vkbd.emit_all(&cleanup);
-    drop(grabbed);
+    drop(devices);
     ExitCode::SUCCESS
 }
 

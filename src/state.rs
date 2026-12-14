@@ -9,6 +9,7 @@
 //! application context can be exhaustively unit-tested.
 
 use std::collections::HashMap;
+use std::time::{Duration, SystemTime};
 
 use crate::app::AppKind;
 use crate::keycode::*;
@@ -223,6 +224,22 @@ const SEQ_KILL_TO_LINE_END: &[(VirtMods, u16)] = &[
 const SEQ_DELETE_TO_LINE_END: &[(VirtMods, u16)] =
     &[(VirtMods::shift(), KEY_END), (VirtMods::EMPTY, KEY_DELETE)];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputSource {
+    Keyboard,
+    ThinkPadButtons,
+}
+
+const LOCK_WINDOW: Duration = Duration::from_millis(350);
+
+#[derive(Debug)]
+struct LockTap {
+    started: SystemTime,
+    code: u16,
+    app: AppKind,
+    released: bool,
+}
+
 /// Stateful evdev-to-uinput remapper.
 #[derive(Debug, Default)]
 pub struct Remapper {
@@ -248,6 +265,7 @@ pub struct Remapper {
 
     // Pending VT switch requested by the latest key press
     pending_vt: Option<VtCommand>,
+    lock_tap: Option<LockTap>,
 }
 
 impl Remapper {
@@ -329,6 +347,7 @@ impl Remapper {
 
     /// Release every currently pressed virtual key and modifier (used on shutdown).
     pub fn release_all(&mut self) -> Vec<KeyOut> {
+        self.lock_tap = None;
         let mut out = Vec::new();
         let keys: Vec<ActiveKey> = self.active.drain().map(|(_, v)| v).collect();
         for ak in keys {
@@ -353,7 +372,89 @@ impl Remapper {
         out
     }
 
-    /// Process one raw evdev `EV_KEY` event and return virtual uinput events to emit.
+    pub fn lock_window_left(&self, now: SystemTime) -> Option<Duration> {
+        let tap = self.lock_tap.as_ref()?;
+        // A backwards wall clock step invalidates the tap.
+        let elapsed = now.duration_since(tap.started).unwrap_or(LOCK_WINDOW);
+        Some(LOCK_WINDOW.saturating_sub(elapsed))
+    }
+
+    fn finish_single_tap(&mut self) -> Vec<KeyOut> {
+        let mut out = Vec::new();
+        if let Some(tap) = self.lock_tap.take()
+            && tap.code == KEY_F12
+        {
+            self.handle_key_press(tap.app, KEY_F12, &mut out);
+            if tap.released {
+                self.handle_key_release(KEY_F12, &mut out);
+            }
+        }
+        out
+    }
+
+    pub fn expire_tap(&mut self, now: SystemTime) -> Vec<KeyOut> {
+        if self.lock_window_left(now) == Some(Duration::ZERO) {
+            return self.finish_single_tap();
+        }
+        Vec::new()
+    }
+
+    /// Return virtual events and a request to lock on the second physical press.
+    pub fn handle_input(
+        &mut self,
+        app: AppKind,
+        source: InputSource,
+        code: u16,
+        value: i32,
+        now: SystemTime,
+    ) -> (Vec<KeyOut>, bool) {
+        let mut out = self.expire_tap(now);
+        let lock_key = matches!(
+            (source, code),
+            (InputSource::Keyboard, KEY_F12) | (InputSource::ThinkPadButtons, KEY_BOOKMARKS)
+        );
+
+        if lock_key && let Some(tap) = &mut self.lock_tap {
+            if value == 1 && tap.released {
+                self.lock_tap = None;
+                return (out, true);
+            }
+            if code == tap.code {
+                if value == 0 {
+                    tap.released = true;
+                }
+                return (out, false);
+            }
+        }
+
+        if value == 1 {
+            // Preserve event order, including a modifier pressed after a single F12.
+            out.extend(self.finish_single_tap());
+            if lock_key
+                && self.active.is_empty()
+                && !self.phys_lmeta
+                && self.resting_mods() == VirtMods::EMPTY
+            {
+                self.lock_tap = Some(LockTap {
+                    started: now,
+                    code,
+                    app,
+                    released: false,
+                });
+                return (out, false);
+            }
+        }
+
+        if source == InputSource::Keyboard {
+            if out.is_empty() {
+                return (self.handle_key(app, code, value), false);
+            }
+            out.extend(self.handle_key(app, code, value));
+        }
+        (out, false)
+    }
+
+    /// Process one ordinary keyboard event after gesture handling.
     pub fn handle_key(&mut self, app: AppKind, code: u16, value: i32) -> Vec<KeyOut> {
         let mut out = Vec::new();
 
@@ -1115,6 +1216,118 @@ impl Remapper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(ms: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_millis(ms)
+    }
+
+    fn input(r: &mut Remapper, ms: u64, code: u16, value: i32) -> (Vec<KeyOut>, bool) {
+        let source = if code == KEY_BOOKMARKS {
+            InputSource::ThinkPadButtons
+        } else {
+            InputSource::Keyboard
+        };
+        r.handle_input(AppKind::Firefox, source, code, value, at(ms))
+    }
+
+    #[test]
+    fn lock_on_second_press_with_either_fn_mode_or_a_mode_change() {
+        for first in [KEY_F12, KEY_BOOKMARKS] {
+            for second in [KEY_F12, KEY_BOOKMARKS] {
+                let mut r = Remapper::new();
+                assert_eq!(input(&mut r, 0, first, 1), (vec![], false));
+                assert_eq!(input(&mut r, 30, first, 0), (vec![], false));
+                assert_eq!(input(&mut r, 180, second, 1), (vec![], true));
+                assert_eq!(input(&mut r, 190, second, 2), (vec![], false));
+                assert_eq!(input(&mut r, 210, second, 0), (vec![], false));
+                assert_eq!(r.lock_window_left(at(211)), None);
+                assert!(r.release_all().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn single_f12_is_replayed_once_and_slow_taps_do_not_lock() {
+        let mut r = Remapper::new();
+        let tap = vec![KeyOut::press(KEY_F12), KeyOut::release(KEY_F12)];
+        input(&mut r, 0, KEY_F12, 1);
+        input(&mut r, 40, KEY_F12, 0);
+        assert!(r.expire_tap(at(349)).is_empty());
+        assert_eq!(input(&mut r, 350, KEY_F12, 1), (tap.clone(), false));
+        input(&mut r, 410, KEY_F12, 0);
+        assert_eq!(r.expire_tap(at(700)), tap);
+        assert!(r.expire_tap(at(701)).is_empty());
+    }
+
+    #[test]
+    fn holding_f12_requires_a_release_before_a_second_tap() {
+        let mut r = Remapper::new();
+        input(&mut r, 0, KEY_F12, 1);
+        assert_eq!(input(&mut r, 10, KEY_F12, 1), (vec![], false));
+        assert_eq!(input(&mut r, 220, KEY_F12, 2), (vec![], false));
+        assert_eq!(r.expire_tap(at(350)), vec![KeyOut::press(KEY_F12)]);
+        assert_eq!(
+            input(&mut r, 500, KEY_F12, 2),
+            (vec![KeyOut::repeat(KEY_F12)], false)
+        );
+        assert_eq!(
+            input(&mut r, 510, KEY_F12, 0),
+            (vec![KeyOut::release(KEY_F12)], false)
+        );
+    }
+
+    #[test]
+    fn intervening_key_flushes_f12_before_modifier_and_preserves_vt_chord() {
+        let mut r = Remapper::new();
+        input(&mut r, 0, KEY_F12, 1);
+        input(&mut r, 20, KEY_F12, 0);
+        assert_eq!(
+            input(&mut r, 50, KEY_LEFTCTRL, 1),
+            (
+                vec![
+                    KeyOut::press(KEY_F12),
+                    KeyOut::release(KEY_F12),
+                    KeyOut::press(KEY_LEFTCTRL)
+                ],
+                false
+            )
+        );
+        input(&mut r, 70, KEY_LEFTMETA, 1);
+        assert!(!input(&mut r, 90, KEY_F12, 1).1);
+        assert_eq!(r.take_vt_command(), Some(VtCommand::SwitchTo(12)));
+        assert_eq!(r.lock_window_left(at(100)), None);
+    }
+
+    #[test]
+    fn passive_buttons_are_never_replayed_and_other_buttons_cancel_the_tap() {
+        let mut r = Remapper::new();
+        input(&mut r, 0, KEY_BOOKMARKS, 1);
+        input(&mut r, 1, KEY_BOOKMARKS, 0);
+        for value in [1, 0] {
+            assert_eq!(
+                r.handle_input(
+                    AppKind::Gui,
+                    InputSource::ThinkPadButtons,
+                    115,
+                    value,
+                    at(20)
+                ),
+                (vec![], false)
+            );
+        }
+        assert_eq!(input(&mut r, 60, KEY_BOOKMARKS, 1), (vec![], false));
+        assert!(r.expire_tap(at(500)).is_empty());
+        assert_eq!(
+            r.handle_input(
+                AppKind::Gui,
+                InputSource::Keyboard,
+                KEY_BOOKMARKS,
+                1,
+                at(550)
+            ),
+            (vec![KeyOut::press(KEY_BOOKMARKS)], false)
+        );
+    }
 
     fn pressed_pairs(events: &[KeyOut]) -> Vec<(u16, i32)> {
         events.iter().map(|e| (e.code, e.value)).collect()
