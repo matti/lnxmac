@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs::OpenOptions;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -12,7 +12,7 @@ use lnxmac::evdev::{self, DeviceScanner, InputEvent, KeyboardDevice};
 use lnxmac::focus;
 use lnxmac::keycode::EV_KEY;
 use lnxmac::led::{LedOut, LedState};
-use lnxmac::state::{InputSource, Remapper};
+use lnxmac::state::{InputSource, Remapper, TapAction};
 use lnxmac::uinput::VirtualKeyboard;
 use lnxmac::vt;
 
@@ -140,33 +140,39 @@ fn sync_leds(keyboards: &mut [KeyboardDevice], led_state: &LedState, verbose: bo
     }
 }
 
-fn request_screen_lock() {
-    // Keep serving the grabbed keyboard even if GNOME is slow to respond.
-    if let Err(err) = std::thread::Builder::new().spawn(|| {
-        let result = Command::new("gdbus")
-            .args([
-                "call",
-                "--session",
-                "--timeout",
-                "3",
-                "--dest",
-                "org.gnome.ScreenSaver",
-                "--object-path",
-                "/org/gnome/ScreenSaver",
-                "--method",
-                "org.gnome.ScreenSaver.Lock",
-            ])
-            .output();
-        match result {
-            Ok(out) if out.status.success() => {}
-            Ok(out) => eprintln!(
-                "lnxmac: screen lock failed: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+fn run_shortcut(action: TapAction) {
+    // Neither a slow GNOME response nor a capture may block the keyboard.
+    if let Err(err) = std::thread::Builder::new().spawn(move || {
+        let (program, args): (&str, &[&str]) = match action {
+            TapAction::Lock => (
+                "gdbus",
+                &[
+                    "call",
+                    "--session",
+                    "--timeout",
+                    "3",
+                    "--dest",
+                    "org.gnome.ScreenSaver",
+                    "--object-path",
+                    "/org/gnome/ScreenSaver",
+                    "--method",
+                    "org.gnome.ScreenSaver.Lock",
+                ],
             ),
-            Err(err) => eprintln!("lnxmac: failed to run gdbus for screen lock: {err}"),
+            TapAction::FreezeProbe => ("freezeprobe", &["run", "--no-sudo", "--append"]),
+        };
+        match Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => eprintln!("lnxmac: {action:?} failed: {status}"),
+            Err(err) => eprintln!("lnxmac: cannot run {action:?}: {err}"),
         }
     }) {
-        eprintln!("lnxmac: cannot start screen lock worker: {err}");
+        eprintln!("lnxmac: cannot start {action:?} worker: {err}");
     }
 }
 
@@ -227,7 +233,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
         }
 
         let timeout = remapper
-            .lock_window_left(SystemTime::now())
+            .tap_window_left(SystemTime::now())
             .map_or(250, |left| {
                 left.as_nanos().div_ceil(1_000_000).min(250) as i32
             });
@@ -293,15 +299,15 @@ fn cmd_run(verbose: bool) -> ExitCode {
                 if ev.r#type != EV_KEY {
                     continue;
                 }
-                let (out, lock) = remapper.handle_input(
+                let (out, action) = remapper.handle_input(
                     app,
                     devices[idx].source,
                     ev.code,
                     ev.value,
                     ev.timestamp(),
                 );
-                if lock {
-                    request_screen_lock();
+                if let Some(action) = action {
+                    run_shortcut(action);
                 }
                 if let Err(err) = vkbd.emit_all(&out) {
                     eprintln!("ERROR: uinput write failed: {err}");
