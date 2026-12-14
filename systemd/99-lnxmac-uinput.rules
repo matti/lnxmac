@@ -1,1 +1,2 @@
 KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="lnxmac virtual keyboard", ATTRS{id/vendor}=="1209", ATTRS{id/product}=="4c4d", ENV{ID_INTEGRATION}="internal"
