@@ -42,8 +42,8 @@ other hotkeys and switches.
 | `Cmd + Shift + V` | `Ctrl + Alt + V` | Clipboard history (`leike`) |
 | `Cmd + H` / `Cmd + M` | `Super + H` | Minimize / hide window |
 | `Cmd + Shift + M` | `Alt + P` (Firefox) / `Ctrl + Shift + M` (other) | Switch Firefox profiles (Profiles menu) / other apps untouched |
-| `Cmd + Shift + 2` | `Ctrl + Shift + 2` | Global custom shortcut (Shotteri) |
-| `Cmd + Shift + 4` / `3` | `Print` / `Shift + Print` | GNOME screenshot UI / full screenshot |
+| `Shift + Cmd + <Rektangel key>` | `Mod3 + <key>` | Rektangel window tiling (`Arrows`, `Enter`, `Space`, `1..5`, `WASD`, `,`, `.`, `-`, `+`, `BackSpace`) |
+| `Ctrl + Shift + Cmd + Arrows` | `Mod3 + Shift + Arrows` | Rektangel quarter tiling |
 | `Cmd + 1..9` | `Alt + 1..9` (Firefox) / `Ctrl + 1..9` (other) | Switch browser/editor tabs |
 
 ### Control (physical Left Ctrl) - macOS Cocoa / Emacs editing
