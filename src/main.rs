@@ -2,6 +2,7 @@
 
 use std::env;
 use std::fs::OpenOptions;
+use std::os::fd::RawFd;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use lnxmac::app::AppKind;
 use lnxmac::evdev::{self, DeviceScanner, InputEvent, KeyboardDevice};
 use lnxmac::focus;
+use lnxmac::ipc::IpcServer;
 use lnxmac::keycode::EV_KEY;
 use lnxmac::led::{LedOut, LedState};
 use lnxmac::state::{InputSource, Remapper, TapAction};
@@ -24,6 +26,7 @@ extern "C" fn handle_signal(_sig: libc::c_int) {
 
 fn install_signal_handlers() {
     unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::signal(
             libc::SIGINT,
             handle_signal as *const () as libc::sighandler_t,
@@ -226,6 +229,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
 
     let mut remapper = Remapper::new();
     let mut led_state = LedState::new();
+    let mut ipc_server = IpcServer::bind(verbose);
     let vt_switcher = vt::VtSwitcher::spawn(verbose);
     let mut events: Vec<InputEvent> = Vec::with_capacity(64);
     let mut led_updates: Vec<LedOut> = Vec::with_capacity(8);
@@ -241,7 +245,11 @@ fn cmd_run(verbose: bool) -> ExitCode {
             last_scan = Instant::now();
         }
 
-        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(devices.len() + 1);
+        let listener_fd = ipc_server.listener_fd();
+        let client_fds = ipc_server.client_fds();
+        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(
+            1 + devices.len() + usize::from(listener_fd.is_some()) + client_fds.len(),
+        );
         fds.push(libc::pollfd {
             fd: vkbd.fd(),
             events: libc::POLLIN,
@@ -250,6 +258,23 @@ fn cmd_run(verbose: bool) -> ExitCode {
         for kb in &devices {
             fds.push(libc::pollfd {
                 fd: kb.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        }
+        let listener_poll_idx = listener_fd.map(|fd| {
+            let idx = fds.len();
+            fds.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            idx
+        });
+        let clients_start_idx = fds.len();
+        for fd in &client_fds {
+            fds.push(libc::pollfd {
+                fd: *fd,
                 events: libc::POLLIN,
                 revents: 0,
             });
@@ -296,8 +321,9 @@ fn cmd_run(verbose: bool) -> ExitCode {
             }
         }
 
+        let dev_end = 1 + devices.len();
         let mut disconnected = Vec::new();
-        for (idx, pfd) in fds[1..].iter().enumerate() {
+        for (idx, pfd) in fds[1..dev_end].iter().enumerate() {
             if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
                 disconnected.push(idx);
                 continue;
@@ -318,17 +344,19 @@ fn cmd_run(verbose: bool) -> ExitCode {
             }
 
             let app = AppKind::from_u8(current_app.load(Ordering::Relaxed));
+            let source = devices[idx].source;
             for ev in &events {
                 if ev.r#type != EV_KEY {
                     continue;
                 }
-                let (out, action) = remapper.handle_input(
-                    app,
-                    devices[idx].source,
-                    ev.code,
-                    ev.value,
-                    ev.timestamp(),
-                );
+                if source == InputSource::Keyboard {
+                    let released = ipc_server.on_physical_key(ev.code, ev.value, &mut led_state);
+                    if !released.is_empty() {
+                        forward_leds(&mut devices, &released, verbose);
+                    }
+                }
+                let (out, action) =
+                    remapper.handle_input(app, source, ev.code, ev.value, ev.timestamp());
                 if let Some(action) = action {
                     run_shortcut(action, ev.timestamp());
                 }
@@ -337,6 +365,32 @@ fn cmd_run(verbose: bool) -> ExitCode {
                 }
                 if let Some(vt_cmd) = remapper.take_vt_command() {
                     vt_switcher.dispatch(vt_cmd);
+                }
+            }
+        }
+
+        if let Some(idx) = listener_poll_idx
+            && (fds[idx].revents & libc::POLLIN) != 0
+        {
+            ipc_server.accept_pending(verbose);
+        }
+
+        if !client_fds.is_empty() {
+            let mut ready_fds: Vec<RawFd> = Vec::new();
+            let mut closed_fds: Vec<RawFd> = Vec::new();
+            for (i, pfd) in fds[clients_start_idx..].iter().enumerate() {
+                let fd = client_fds[i];
+                if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                    closed_fds.push(fd);
+                }
+                if (pfd.revents & libc::POLLIN) != 0 {
+                    ready_fds.push(fd);
+                }
+            }
+            if !ready_fds.is_empty() || !closed_fds.is_empty() {
+                let led_outs = ipc_server.process_clients(&ready_fds, &closed_fds, &mut led_state);
+                if !led_outs.is_empty() {
+                    forward_leds(&mut devices, &led_outs, verbose);
                 }
             }
         }
@@ -352,6 +406,10 @@ fn cmd_run(verbose: bool) -> ExitCode {
     }
 
     stop.store(true, Ordering::Relaxed);
+    let restored_leds = led_state.release_all_overrides();
+    if !restored_leds.is_empty() {
+        forward_leds(&mut devices, &restored_leds, verbose);
+    }
     let cleanup = remapper.release_all();
     let _ = vkbd.emit_all(&cleanup);
     drop(devices);

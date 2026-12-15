@@ -1,6 +1,7 @@
 pub mod app;
 pub mod evdev;
 pub mod focus;
+pub mod ipc;
 pub mod keycode;
 pub mod led;
 pub mod state;
