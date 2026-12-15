@@ -235,7 +235,7 @@ const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(350);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapAction {
     Lock,
-    FreezeProbe,
+    FreezeWatch,
 }
 
 impl TapAction {
@@ -245,7 +245,7 @@ impl TapAction {
                 Some(Self::Lock)
             }
             (InputSource::Keyboard, KEY_F9 | KEY_SYSRQ)
-            | (InputSource::ThinkPadButtons, KEY_SELECTIVE_SCREENSHOT) => Some(Self::FreezeProbe),
+            | (InputSource::ThinkPadButtons, KEY_SELECTIVE_SCREENSHOT) => Some(Self::FreezeWatch),
             _ => None,
         }
     }
@@ -1282,7 +1282,7 @@ mod tests {
                 assert_eq!(input(&mut r, 40, first, 0), (vec![], None));
                 assert_eq!(
                     input(&mut r, 200, second, 1),
-                    (vec![], Some(TapAction::FreezeProbe))
+                    (vec![], Some(TapAction::FreezeWatch))
                 );
                 assert_eq!(input(&mut r, 240, second, 0), (vec![], None));
                 assert!(r.expire_tap(at(700)).is_empty());

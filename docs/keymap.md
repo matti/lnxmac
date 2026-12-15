@@ -2,9 +2,10 @@
 
 ## Double taps
 
-Press F9/PrtSc twice less than 350 ms apart to run `freezeprobe run --no-sudo --append`
-in the background. The default capture lasts 20 seconds and goes to `/tmp/freezeprobe.log`.
-The service needs `freezeprobe` on its PATH. A single F9 or Print Screen waits up to
+Press F9/PrtSc twice less than 350 ms apart to send a panic mark with the evdev
+press timestamp to `freezewatch mark --source prtsc-double-tap --at-ms <ms>` in the
+background (falling back to a 10-second capture if `freezewatch.service` is stopped).
+The service needs `freezewatch` on its PATH. A single F9 or Print Screen waits up to
 350 ms. Modified shortcuts such as Shift+Print Screen go through immediately.
 
 Press the ThinkPad F12/star key twice less than 350 ms apart to lock GNOME on the second press.

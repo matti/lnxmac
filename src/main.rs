@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lnxmac::app::AppKind;
 use lnxmac::evdev::{self, DeviceScanner, InputEvent, KeyboardDevice};
@@ -140,13 +140,12 @@ fn sync_leds(keyboards: &mut [KeyboardDevice], led_state: &LedState, verbose: bo
     }
 }
 
-fn run_shortcut(action: TapAction) {
-    // Neither a slow GNOME response nor a capture may block the keyboard.
+fn run_shortcut(action: TapAction, at: SystemTime) {
+    // Neither a slow GNOME response nor a watch mark may block the keyboard.
     if let Err(err) = std::thread::Builder::new().spawn(move || {
-        let (program, args): (&str, &[&str]) = match action {
-            TapAction::Lock => (
-                "gdbus",
-                &[
+        let result = match action {
+            TapAction::Lock => Command::new("gdbus")
+                .args([
                     "call",
                     "--session",
                     "--timeout",
@@ -157,16 +156,23 @@ fn run_shortcut(action: TapAction) {
                     "/org/gnome/ScreenSaver",
                     "--method",
                     "org.gnome.ScreenSaver.Lock",
-                ],
-            ),
-            TapAction::FreezeProbe => ("freezeprobe", &["run", "--no-sudo", "--append"]),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .status(),
+            TapAction::FreezeWatch => {
+                let at_ms = at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64)
+                    .to_string();
+                Command::new("freezewatch")
+                    .args(["mark", "--source", "prtsc-double-tap", "--at-ms", &at_ms])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .status()
+            }
         };
-        match Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status()
-        {
+        match result {
             Ok(status) if status.success() => {}
             Ok(status) => eprintln!("lnxmac: {action:?} failed: {status}"),
             Err(err) => eprintln!("lnxmac: cannot run {action:?}: {err}"),
@@ -307,7 +313,7 @@ fn cmd_run(verbose: bool) -> ExitCode {
                     ev.timestamp(),
                 );
                 if let Some(action) = action {
-                    run_shortcut(action);
+                    run_shortcut(action, ev.timestamp());
                 }
                 if let Err(err) = vkbd.emit_all(&out) {
                     eprintln!("ERROR: uinput write failed: {err}");
