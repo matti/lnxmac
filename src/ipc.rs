@@ -12,8 +12,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
-use crate::keycode::{KEY_CAPSLOCK, LED_CAPSL};
+use crate::keycode::{KEY_CAPSLOCK, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_V, LED_CAPSL};
 use crate::led::{LedOut, LedState};
+use crate::state::KeyOut;
 
 const MAX_CLIENTS: usize = 8;
 const MAX_LINE_BYTES: usize = 256;
@@ -23,6 +24,33 @@ pub enum IpcCommand {
     Subscribe,
     LedOverride { code: u16, on: bool },
     LedRelease { code: u16 },
+    Paste,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct IpcOutcome {
+    pub leds: Vec<LedOut>,
+    pub paste_requested: bool,
+}
+
+pub fn paste_chord(is_terminal: bool) -> Vec<KeyOut> {
+    if is_terminal {
+        vec![
+            KeyOut::press(KEY_LEFTCTRL),
+            KeyOut::press(KEY_LEFTSHIFT),
+            KeyOut::press(KEY_V),
+            KeyOut::release(KEY_V),
+            KeyOut::release(KEY_LEFTSHIFT),
+            KeyOut::release(KEY_LEFTCTRL),
+        ]
+    } else {
+        vec![
+            KeyOut::press(KEY_LEFTCTRL),
+            KeyOut::press(KEY_V),
+            KeyOut::release(KEY_V),
+            KeyOut::release(KEY_LEFTCTRL),
+        ]
+    }
 }
 
 pub fn parse_command(line: &str) -> Option<IpcCommand> {
@@ -41,6 +69,7 @@ pub fn parse_command(line: &str) -> Option<IpcCommand> {
             on: false,
         }),
         "LED capslock release" => Some(IpcCommand::LedRelease { code: LED_CAPSL }),
+        "PASTE" => Some(IpcCommand::Paste),
         _ => None,
     }
 }
@@ -249,15 +278,15 @@ impl IpcServer {
         Vec::new()
     }
 
-    /// Read commands from clients matching `ready_indices` or drop clients in `closed_indices`.
-    /// Returns any `LedOut` events produced by commands or automatic override release.
+    /// Read commands from clients matching `ready_fds` or drop clients in `closed_fds`.
+    /// Returns any `LedOut` events produced and whether a paste chord was requested.
     pub fn process_clients(
         &mut self,
         ready_fds: &[RawFd],
         closed_fds: &[RawFd],
         led_state: &mut LedState,
-    ) -> Vec<LedOut> {
-        let mut outs = Vec::new();
+    ) -> IpcOutcome {
+        let mut outcome = IpcOutcome::default();
         let mut to_remove: Vec<usize> = Vec::new();
 
         for (idx, client) in self.clients.iter_mut().enumerate() {
@@ -287,7 +316,7 @@ impl IpcServer {
                             let line_bytes: Vec<u8> = client.buf.drain(..=pos).collect();
                             let line = String::from_utf8_lossy(&line_bytes);
                             if let Some(cmd) = parse_command(&line) {
-                                apply_command(cmd, client, led_state, &mut outs);
+                                apply_command(cmd, client, led_state, &mut outcome);
                             }
                         }
                     }
@@ -312,10 +341,10 @@ impl IpcServer {
         }
 
         if released_override_client && !self.clients.iter().any(|c| c.holds_led_override) {
-            outs.extend(led_state.release_all_overrides());
+            outcome.leds.extend(led_state.release_all_overrides());
         }
 
-        outs
+        outcome
     }
 }
 
@@ -331,7 +360,7 @@ fn apply_command(
     cmd: IpcCommand,
     client: &mut Client,
     led_state: &mut LedState,
-    outs: &mut Vec<LedOut>,
+    outcome: &mut IpcOutcome,
 ) {
     match cmd {
         IpcCommand::Subscribe => {
@@ -340,14 +369,17 @@ fn apply_command(
         IpcCommand::LedOverride { code, on } => {
             client.holds_led_override = true;
             if let Some(led) = led_state.set_override(code, on) {
-                outs.push(led);
+                outcome.leds.push(led);
             }
         }
         IpcCommand::LedRelease { code } => {
             client.holds_led_override = false;
             if let Some(led) = led_state.release_override(code) {
-                outs.push(led);
+                outcome.leds.push(led);
             }
+        }
+        IpcCommand::Paste => {
+            outcome.paste_requested = true;
         }
     }
 }
@@ -378,8 +410,33 @@ mod tests {
             parse_command("LED capslock release\n"),
             Some(IpcCommand::LedRelease { code: LED_CAPSL })
         );
+        assert_eq!(parse_command("PASTE\n"), Some(IpcCommand::Paste));
         assert_eq!(parse_command(""), None);
         assert_eq!(parse_command("KEY_A"), None);
+    }
+
+    #[test]
+    fn builds_paste_chord_for_gui_and_terminal() {
+        assert_eq!(
+            paste_chord(false),
+            vec![
+                KeyOut::press(KEY_LEFTCTRL),
+                KeyOut::press(KEY_V),
+                KeyOut::release(KEY_V),
+                KeyOut::release(KEY_LEFTCTRL),
+            ]
+        );
+        assert_eq!(
+            paste_chord(true),
+            vec![
+                KeyOut::press(KEY_LEFTCTRL),
+                KeyOut::press(KEY_LEFTSHIFT),
+                KeyOut::press(KEY_V),
+                KeyOut::release(KEY_V),
+                KeyOut::release(KEY_LEFTSHIFT),
+                KeyOut::release(KEY_LEFTCTRL),
+            ]
+        );
     }
 
     #[test]

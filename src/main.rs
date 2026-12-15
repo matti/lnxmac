@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use lnxmac::app::AppKind;
 use lnxmac::evdev::{self, DeviceScanner, InputEvent, KeyboardDevice};
 use lnxmac::focus;
-use lnxmac::ipc::IpcServer;
+use lnxmac::ipc::{IpcServer, paste_chord};
 use lnxmac::keycode::EV_KEY;
 use lnxmac::led::{LedOut, LedState};
 use lnxmac::state::{InputSource, Remapper, TapAction};
@@ -388,9 +388,16 @@ fn cmd_run(verbose: bool) -> ExitCode {
                 }
             }
             if !ready_fds.is_empty() || !closed_fds.is_empty() {
-                let led_outs = ipc_server.process_clients(&ready_fds, &closed_fds, &mut led_state);
-                if !led_outs.is_empty() {
-                    forward_leds(&mut devices, &led_outs, verbose);
+                let outcome = ipc_server.process_clients(&ready_fds, &closed_fds, &mut led_state);
+                if !outcome.leds.is_empty() {
+                    forward_leds(&mut devices, &outcome.leds, verbose);
+                }
+                if outcome.paste_requested {
+                    let app = AppKind::from_u8(current_app.load(Ordering::Relaxed));
+                    let chord = paste_chord(app.is_terminal());
+                    if let Err(err) = vkbd.emit_all(&chord) {
+                        eprintln!("ERROR: uinput paste write failed: {err}");
+                    }
                 }
             }
         }
