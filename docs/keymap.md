@@ -15,12 +15,15 @@ Modified F12 shortcuts still go through immediately.
 
 Press F11 twice less than 350 ms apart to summon the window pinned from its titlebar
 right-click menu (`Summon with Double F11`, handled by `lnxmaster@matti.github.io`) to the
-current workspace and focus. A single F11 tap waits up to 350 ms; modified shortcuts such
-as `Shift+F11` and `Ctrl+Alt+F11` go through immediately.
+current workspace and focus. Either Fn mode works (`KEY_F11` on the keyboard or ThinkPad
+Extra Buttons F11 hotkeys `KEY_KEYBOARD`, `KEY_HANGUP_PHONE`, `KEY_LINK_PHONE`,
+`KEY_FN_F11`). A single F11 tap waits up to 350 ms; modified shortcuts such as `Shift+F11`
+and `Ctrl+Alt+F11` go through immediately.
 
-The star sends `KEY_BOOKMARKS` on `ThinkPad Extra Buttons`. The screenshot hotkey can
-also report `KEY_SELECTIVE_SCREENSHOT` there. lnxmac observes this device without grabbing
-it, so the desktop still receives these events and handles other hotkeys and switches.
+The star sends `KEY_BOOKMARKS` on `ThinkPad Extra Buttons`. The F9/screenshot hotkeys can
+also report `KEY_NOTIFICATION_CENTER` or `KEY_SELECTIVE_SCREENSHOT` there. lnxmac observes
+this device without grabbing it, so the desktop still receives these events and handles
+other hotkeys and switches.
 
 ## GUI applications (Firefox, Chromium, VS Code, GTK, Qt, Electron)
 

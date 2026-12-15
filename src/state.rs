@@ -246,8 +246,14 @@ impl TapAction {
                 Some(Self::Lock)
             }
             (InputSource::Keyboard, KEY_F9 | KEY_SYSRQ)
-            | (InputSource::ThinkPadButtons, KEY_SELECTIVE_SCREENSHOT) => Some(Self::FreezeWatch),
-            (InputSource::Keyboard, KEY_F11) => Some(Self::SummonWindow),
+            | (InputSource::ThinkPadButtons, KEY_SELECTIVE_SCREENSHOT | KEY_NOTIFICATION_CENTER) => {
+                Some(Self::FreezeWatch)
+            }
+            (InputSource::Keyboard, KEY_F11)
+            | (
+                InputSource::ThinkPadButtons,
+                KEY_KEYBOARD | KEY_HANGUP_PHONE | KEY_LINK_PHONE | KEY_FN_F11,
+            ) => Some(Self::SummonWindow),
             _ => None,
         }
     }
@@ -1246,7 +1252,16 @@ mod tests {
     }
 
     fn input(r: &mut Remapper, ms: u64, code: u16, value: i32) -> (Vec<KeyOut>, Option<TapAction>) {
-        let source = if matches!(code, KEY_BOOKMARKS | KEY_SELECTIVE_SCREENSHOT) {
+        let source = if matches!(
+            code,
+            KEY_BOOKMARKS
+                | KEY_SELECTIVE_SCREENSHOT
+                | KEY_NOTIFICATION_CENTER
+                | KEY_KEYBOARD
+                | KEY_HANGUP_PHONE
+                | KEY_LINK_PHONE
+                | KEY_FN_F11
+        ) {
             InputSource::ThinkPadButtons
         } else {
             InputSource::Keyboard
@@ -1275,7 +1290,12 @@ mod tests {
 
     #[test]
     fn double_f9_or_print_starts_one_capture_without_replaying_print() {
-        let keys = [KEY_F9, KEY_SYSRQ, KEY_SELECTIVE_SCREENSHOT];
+        let keys = [
+            KEY_F9,
+            KEY_SYSRQ,
+            KEY_SELECTIVE_SCREENSHOT,
+            KEY_NOTIFICATION_CENTER,
+        ];
         for first in keys {
             for second in keys {
                 let mut r = Remapper::new();
@@ -1331,17 +1351,28 @@ mod tests {
 
     #[test]
     fn double_f11_summons_pinned_window_without_replaying_f11() {
-        let mut r = Remapper::new();
-        assert_eq!(input(&mut r, 0, KEY_F11, 1), (vec![], None));
-        assert_eq!(input(&mut r, 20, KEY_F11, 2), (vec![], None));
-        assert_eq!(input(&mut r, 40, KEY_F11, 0), (vec![], None));
-        assert_eq!(
-            input(&mut r, 200, KEY_F11, 1),
-            (vec![], Some(TapAction::SummonWindow))
-        );
-        assert_eq!(input(&mut r, 240, KEY_F11, 0), (vec![], None));
-        assert!(r.expire_tap(at(700)).is_empty());
-        assert!(r.release_all().is_empty());
+        let keys = [
+            KEY_F11,
+            KEY_KEYBOARD,
+            KEY_HANGUP_PHONE,
+            KEY_LINK_PHONE,
+            KEY_FN_F11,
+        ];
+        for first in keys {
+            for second in keys {
+                let mut r = Remapper::new();
+                assert_eq!(input(&mut r, 0, first, 1), (vec![], None));
+                assert_eq!(input(&mut r, 20, first, 2), (vec![], None));
+                assert_eq!(input(&mut r, 40, first, 0), (vec![], None));
+                assert_eq!(
+                    input(&mut r, 200, second, 1),
+                    (vec![], Some(TapAction::SummonWindow))
+                );
+                assert_eq!(input(&mut r, 240, second, 0), (vec![], None));
+                assert!(r.expire_tap(at(700)).is_empty());
+                assert!(r.release_all().is_empty());
+            }
+        }
     }
 
     #[test]

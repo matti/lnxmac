@@ -114,6 +114,11 @@ pub const KEY_LEFTMETA: u16 = 125;
 pub const KEY_RIGHTMETA: u16 = 126;
 pub const KEY_BOOKMARKS: u16 = 156;
 pub const KEY_F23: u16 = 193;
+pub const KEY_KEYBOARD: u16 = 374;
+pub const KEY_NOTIFICATION_CENTER: u16 = 444;
+pub const KEY_HANGUP_PHONE: u16 = 446;
+pub const KEY_LINK_PHONE: u16 = 447;
+pub const KEY_FN_F11: u16 = 476;
 pub const KEY_SELECTIVE_SCREENSHOT: u16 = 0x27a;
 
 /// Maximum keycode we register on the virtual uinput keyboard (`KEY_MAX`).
