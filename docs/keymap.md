@@ -13,6 +13,11 @@ Either Fn mode works. Release the key between presses and leave other keys up.
 An ordinary F12 tap waits up to 350 ms so a double tap does not open developer tools.
 Modified F12 shortcuts still go through immediately.
 
+Press F11 twice less than 350 ms apart to summon the window pinned from its titlebar
+right-click menu (`Summon with Double F11`, handled by `lnxmaster@matti.github.io`) to the
+current workspace and focus. A single F11 tap waits up to 350 ms; modified shortcuts such
+as `Shift+F11` and `Ctrl+Alt+F11` go through immediately.
+
 The star sends `KEY_BOOKMARKS` on `ThinkPad Extra Buttons`. The screenshot hotkey can
 also report `KEY_SELECTIVE_SCREENSHOT` there. lnxmac observes this device without grabbing
 it, so the desktop still receives these events and handles other hotkeys and switches.

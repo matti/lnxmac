@@ -140,26 +140,38 @@ fn sync_leds(keyboards: &mut [KeyboardDevice], led_state: &LedState, verbose: bo
     }
 }
 
+fn gdbus_call(
+    dest: &str,
+    object_path: &str,
+    method: &str,
+) -> std::io::Result<std::process::ExitStatus> {
+    Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--timeout",
+            "3",
+            "--dest",
+            dest,
+            "--object-path",
+            object_path,
+            "--method",
+            method,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+}
+
 fn run_shortcut(action: TapAction, at: SystemTime) {
     // Neither a slow GNOME response nor a watch mark may block the keyboard.
     if let Err(err) = std::thread::Builder::new().spawn(move || {
         let result = match action {
-            TapAction::Lock => Command::new("gdbus")
-                .args([
-                    "call",
-                    "--session",
-                    "--timeout",
-                    "3",
-                    "--dest",
-                    "org.gnome.ScreenSaver",
-                    "--object-path",
-                    "/org/gnome/ScreenSaver",
-                    "--method",
-                    "org.gnome.ScreenSaver.Lock",
-                ])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .status(),
+            TapAction::Lock => gdbus_call(
+                "org.gnome.ScreenSaver",
+                "/org/gnome/ScreenSaver",
+                "org.gnome.ScreenSaver.Lock",
+            ),
             TapAction::FreezeWatch => {
                 let at_ms = at
                     .duration_since(UNIX_EPOCH)
@@ -171,6 +183,11 @@ fn run_shortcut(action: TapAction, at: SystemTime) {
                     .stdout(Stdio::null())
                     .status()
             }
+            TapAction::SummonWindow => gdbus_call(
+                "org.gnome.Shell",
+                "/io/github/matti/Lnxmaster",
+                "io.github.matti.Lnxmaster.SummonWindow",
+            ),
         };
         match result {
             Ok(status) if status.success() => {}

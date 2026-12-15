@@ -236,6 +236,7 @@ const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(350);
 pub enum TapAction {
     Lock,
     FreezeWatch,
+    SummonWindow,
 }
 
 impl TapAction {
@@ -246,6 +247,7 @@ impl TapAction {
             }
             (InputSource::Keyboard, KEY_F9 | KEY_SYSRQ)
             | (InputSource::ThinkPadButtons, KEY_SELECTIVE_SCREENSHOT) => Some(Self::FreezeWatch),
+            (InputSource::Keyboard, KEY_F11) => Some(Self::SummonWindow),
             _ => None,
         }
     }
@@ -1312,6 +1314,96 @@ mod tests {
     #[test]
     fn f9_and_f12_do_not_combine_into_a_shortcut() {
         for (first, second) in [(KEY_F9, KEY_F12), (KEY_F12, KEY_F9)] {
+            let mut r = Remapper::new();
+            input(&mut r, 0, first, 1);
+            input(&mut r, 20, first, 0);
+            assert_eq!(
+                input(&mut r, 60, second, 1),
+                (vec![KeyOut::press(first), KeyOut::release(first)], None)
+            );
+            input(&mut r, 80, second, 0);
+            assert_eq!(
+                r.expire_tap(at(500)),
+                vec![KeyOut::press(second), KeyOut::release(second)]
+            );
+        }
+    }
+
+    #[test]
+    fn double_f11_summons_pinned_window_without_replaying_f11() {
+        let mut r = Remapper::new();
+        assert_eq!(input(&mut r, 0, KEY_F11, 1), (vec![], None));
+        assert_eq!(input(&mut r, 20, KEY_F11, 2), (vec![], None));
+        assert_eq!(input(&mut r, 40, KEY_F11, 0), (vec![], None));
+        assert_eq!(
+            input(&mut r, 200, KEY_F11, 1),
+            (vec![], Some(TapAction::SummonWindow))
+        );
+        assert_eq!(input(&mut r, 240, KEY_F11, 0), (vec![], None));
+        assert!(r.expire_tap(at(700)).is_empty());
+        assert!(r.release_all().is_empty());
+    }
+
+    #[test]
+    fn single_f11_is_replayed_and_modified_f11_is_immediate() {
+        let mut r = Remapper::new();
+        input(&mut r, 0, KEY_F11, 1);
+        input(&mut r, 40, KEY_F11, 0);
+        assert_eq!(
+            r.expire_tap(at(350)),
+            vec![KeyOut::press(KEY_F11), KeyOut::release(KEY_F11)]
+        );
+
+        // Shift+F11 goes through immediately.
+        input(&mut r, 400, KEY_LEFTSHIFT, 1);
+        assert_eq!(
+            input(&mut r, 420, KEY_F11, 1),
+            (vec![KeyOut::press(KEY_F11)], None)
+        );
+        input(&mut r, 440, KEY_F11, 0);
+        input(&mut r, 450, KEY_LEFTSHIFT, 0);
+
+        // Ctrl+Alt+F11 triggers VT 11 immediately without waiting for tap expiry.
+        input(&mut r, 500, KEY_LEFTCTRL, 1);
+        input(&mut r, 510, KEY_LEFTMETA, 1);
+        assert!(input(&mut r, 520, KEY_F11, 1).1.is_none());
+        assert_eq!(r.take_vt_command(), Some(VtCommand::SwitchTo(11)));
+        input(&mut r, 540, KEY_F11, 0);
+        input(&mut r, 550, KEY_LEFTMETA, 0);
+        input(&mut r, 560, KEY_LEFTCTRL, 0);
+
+        // Cmd+Ctrl+F in Kukka still emits F11 immediately.
+        r.handle_input(
+            AppKind::Kukka,
+            InputSource::Keyboard,
+            KEY_LEFTALT,
+            1,
+            at(600),
+        );
+        r.handle_input(
+            AppKind::Kukka,
+            InputSource::Keyboard,
+            KEY_LEFTCTRL,
+            1,
+            at(610),
+        );
+        assert_eq!(
+            r.handle_input(AppKind::Kukka, InputSource::Keyboard, KEY_F, 1, at(620)),
+            (
+                vec![KeyOut::release(KEY_LEFTCTRL), KeyOut::press(KEY_F11)],
+                None
+            )
+        );
+    }
+
+    #[test]
+    fn f11_does_not_combine_with_f9_or_f12() {
+        for (first, second) in [
+            (KEY_F11, KEY_F9),
+            (KEY_F9, KEY_F11),
+            (KEY_F11, KEY_F12),
+            (KEY_F12, KEY_F11),
+        ] {
             let mut r = Remapper::new();
             input(&mut r, 0, first, 1);
             input(&mut r, 20, first, 0);
