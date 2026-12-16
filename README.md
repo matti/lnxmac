@@ -11,7 +11,7 @@ macOS-style keyboard behavior for Linux (GNOME on Wayland), designed for PC / Th
 | Left Alt | Command (`⌘`) | GUI: `Ctrl+...` (`Cmd+A/C/V/X/Z/W/T/Q/L/R/F/S/P/...`), `Cmd+Click` = `Ctrl+Click`, `Cmd+Left/Right` = Home/End, `Cmd+Backspace` = delete line, `Cmd+Tab` = held `Alt+Tab`, `Cmd+Space` = `Ctrl+Alt+Space` (petlauncher), `Cmd+1..9` = `Alt+1..9` in Firefox and `Ctrl+1..9` in Chrome/VS Code. Terminal: `Cmd+C/V/T/W/N/Q/F/A` = `Ctrl+Shift+...`, `Cmd+K` = `Ctrl+L`, `Cmd+1..9` = `Alt+1..9`, unmapped `Cmd+<key>` swallowed safely. |
 | Copilot key | Real GNOME `Super` | Firmware `Win+Shift+F23` chord becomes pure `Super` (GNOME Overview and `Super+...` shortcuts). |
 | Right Alt (AltGr) | Finnish AltGr | Untouched (`@ £ $ € { [ ] } \ \| ~`). |
-| Caps Lock | `onair` push-to-talk | Swallowed by `evdev` remapper and exposed via IPC (`lnxmac.sock`) for `onair`; `Ctrl + Opt` triggers Rektangel (`<Mod3>`) and `Ctrl + Opt + Shift` triggers Rektangel `<Hyper><Shift>` shortcuts. |
+| Caps Lock | `onair` push-to-talk | Swallowed by `evdev` remapper and exposed via IPC (`lnxmac.sock`) for `onair`; `Shift + Cmd` triggers Rektangel (`<Mod3>`) and `Ctrl + Shift + Cmd` triggers Rektangel `<Hyper><Shift>` shortcuts. |
 
 Full mapping table: [docs/keymap.md](docs/keymap.md).
 

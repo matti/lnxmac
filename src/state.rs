@@ -707,26 +707,20 @@ impl Remapper {
             return self.resolve_opt_cmd(app, code, shift);
         }
 
-        // Rektangel window tiling: Ctrl + Opt (LeftCtrl + LeftMeta) -> <Hyper> (<Mod3>),
-        // and Ctrl + Opt + Shift -> <Hyper><Shift> (<Mod3><Shift>) for quarter tiling.
-        if self.phys_lctrl && self.phys_lmeta && !self.phys_lalt && !self.phys_rmeta {
-            if shift
-                && matches!(
-                    code,
-                    KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN | KEY_APOSTROPHE | KEY_BACKSLASH
-                )
-            {
-                return Action::Chord {
-                    mods: VirtMods::hyper_shift(),
-                    key: code,
-                };
-            }
-            if !shift && is_rektangel_key(code) {
-                return Action::Chord {
-                    mods: VirtMods::hyper(),
-                    key: code,
-                };
-            }
+        // Rektangel quarter tiling & previous-display: Ctrl + Shift + Cmd -> <Hyper><Shift> (<Mod3><Shift>).
+        if self.phys_lctrl
+            && self.phys_lalt
+            && shift
+            && !self.phys_lmeta
+            && matches!(
+                code,
+                KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN | KEY_APOSTROPHE | KEY_BACKSLASH
+            )
+        {
+            return Action::Chord {
+                mods: VirtMods::hyper_shift(),
+                key: code,
+            };
         }
 
         // Ctrl + Cmd (LeftCtrl + LeftAlt) combos in Kukka (pane resize, equalize, fullscreen).
@@ -890,6 +884,13 @@ impl Remapper {
                 return Action::Chord {
                     mods: VirtMods::ctrl_alt(),
                     key: KEY_V,
+                };
+            }
+            c if shift && is_rektangel_key(c) => {
+                // Rektangel Hyper (<Mod3>, bound via Caps Lock XKB map) on Shift + Cmd globally.
+                return Action::Chord {
+                    mods: VirtMods::hyper(),
+                    key: c,
                 };
             }
             KEY_H | KEY_M if !shift => {
@@ -1299,16 +1300,6 @@ fn is_rektangel_key(code: u16) -> bool {
             | KEY_DOWN
             | KEY_ENTER
             | KEY_SPACE
-            | KEY_1
-            | KEY_2
-            | KEY_3
-            | KEY_4
-            | KEY_5
-            | KEY_W
-            | KEY_A
-            | KEY_S
-            | KEY_D
-            | KEY_COMMA
             | KEY_DOT
             | KEY_MINUS
             | KEY_SLASH
@@ -1915,11 +1906,6 @@ mod tests {
         );
         let _ = r.handle_key(AppKind::Kukka, KEY_T, 0);
 
-        // Cmd+Shift+Enter -> Ctrl+Shift+Enter (ToggleZoom)
-        let zoom_down = r.handle_key(AppKind::Kukka, KEY_ENTER, 1);
-        assert_eq!(pressed_pairs(&zoom_down), vec![(KEY_ENTER, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_ENTER, 0);
-
         // Cmd+Shift+, -> Ctrl+Shift+, (ReloadConfig)
         let reload_down = r.handle_key(AppKind::Kukka, KEY_COMMA, 1);
         assert_eq!(pressed_pairs(&reload_down), vec![(KEY_COMMA, 1)]);
@@ -2037,36 +2023,46 @@ mod tests {
     }
 
     #[test]
-    fn physical_capslock_is_swallowed_and_ctrl_opt_triggers_rektangel_hyper() {
+    fn physical_capslock_is_swallowed_and_shift_cmd_triggers_rektangel_hyper() {
         let mut r = Remapper::new();
         assert!(r.handle_key(AppKind::Gui, KEY_CAPSLOCK, 1).is_empty());
         assert!(r.handle_key(AppKind::Gui, KEY_CAPSLOCK, 0).is_empty());
         assert_eq!(r.virt, VirtMods::EMPTY);
 
         for app in [AppKind::Gui, AppKind::Kukka, AppKind::Terminal] {
-            for key in [KEY_LEFT, KEY_ENTER, KEY_SPACE, KEY_1, KEY_W, KEY_D] {
-                let _ = r.handle_key(app, KEY_LEFTCTRL, 1);
-                let _ = r.handle_key(app, KEY_LEFTMETA, 1);
+            for key in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_ENTER, KEY_SPACE] {
+                let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
+                let _ = r.handle_key(app, KEY_LEFTALT, 1);
                 let down = r.handle_key(app, key, 1);
                 assert_eq!(
                     pressed_pairs(&down),
-                    vec![(KEY_LEFTCTRL, 0), (KEY_CAPSLOCK, 1), (key, 1)]
+                    vec![
+                        (KEY_LEFTCTRL, 0),
+                        (KEY_LEFTSHIFT, 0),
+                        (KEY_CAPSLOCK, 1),
+                        (key, 1),
+                    ]
                 );
                 let up = r.handle_key(app, key, 0);
                 assert_eq!(
                     pressed_pairs(&up),
-                    vec![(key, 0), (KEY_CAPSLOCK, 0), (KEY_LEFTCTRL, 1)]
+                    vec![
+                        (key, 0),
+                        (KEY_CAPSLOCK, 0),
+                        (KEY_LEFTCTRL, 1),
+                        (KEY_LEFTSHIFT, 1),
+                    ]
                 );
-                let _ = r.handle_key(app, KEY_LEFTMETA, 0);
-                let _ = r.handle_key(app, KEY_LEFTCTRL, 0);
+                let _ = r.handle_key(app, KEY_LEFTALT, 0);
+                let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
                 assert_eq!(r.virt, VirtMods::EMPTY);
             }
         }
 
-        // Ctrl + Opt + Shift + Arrow emits <Hyper><Shift> for Rektangel quarter tiling.
+        // Ctrl + Shift + Cmd + Arrow emits <Hyper><Shift> for Rektangel quarter tiling.
         let _ = r.handle_key(AppKind::Gui, KEY_LEFTCTRL, 1);
-        let _ = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 1);
         let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 1);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTALT, 1);
         let quarter_down = r.handle_key(AppKind::Gui, KEY_LEFT, 1);
         assert_eq!(
             pressed_pairs(&quarter_down),
@@ -2074,8 +2070,8 @@ mod tests {
         );
         assert!(r.virt.capslock && r.virt.lshift && !r.virt.lctrl);
         let _ = r.handle_key(AppKind::Gui, KEY_LEFT, 0);
+        let _ = r.handle_key(AppKind::Gui, KEY_LEFTALT, 0);
         let _ = r.handle_key(AppKind::Gui, KEY_LEFTSHIFT, 0);
-        let _ = r.handle_key(AppKind::Gui, KEY_LEFTMETA, 0);
         let _ = r.handle_key(AppKind::Gui, KEY_LEFTCTRL, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
 
