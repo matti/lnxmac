@@ -42,8 +42,8 @@ other hotkeys and switches.
 | `Cmd + Shift + V` | `Ctrl + Alt + V` | Clipboard history (`leike`) |
 | `Cmd + H` / `Cmd + M` | `Super + H` | Minimize / hide window |
 | `Cmd + Shift + M` | `Alt + P` (Firefox) / `Ctrl + Shift + M` (other) | Switch Firefox profiles (Profiles menu) / other apps untouched |
-| `Shift + Cmd + <Rektangel key>` | `Mod3 + <key>` | Rektangel window tiling (`Arrows`, `Enter`, `Space`, `1..5`, `WASD`, `,`, `.`, `-`, `+`, `BackSpace`) |
-| `Ctrl + Shift + Cmd + Arrows` | `Mod3 + Shift + Arrows` | Rektangel quarter tiling |
+| `Cmd + Shift + 2` | `Ctrl + Shift + 2` | Global custom shortcut (Shotteri) |
+| `Cmd + Shift + 4` / `3` | `Print` / `Shift + Print` | GNOME screenshot UI / full screenshot |
 | `Cmd + 1..9` | `Alt + 1..9` (Firefox) / `Ctrl + 1..9` (other) | Switch browser/editor tabs |
 
 ### Control (physical Left Ctrl) - macOS Cocoa / Emacs editing
@@ -67,6 +67,8 @@ other hotkeys and switches.
 | `Opt + Cmd + I / J / C` | `Ctrl + Shift + I / J / C` | Browser DevTools / Console / Inspector |
 | `Opt + Cmd + F` | `Ctrl + H` | Find and Replace |
 | `Opt + Cmd + Left / Right` | `Ctrl + PageUp / PageDown` | Previous / next tab |
+| `Ctrl + Opt + <Rektangel key>` | `Mod3 + <key>` | Rektangel window tiling (`Arrows`, `Enter`, `Space`, `1..5`, `WASD`, `,`, `.`, `-`, `+`, `BackSpace`) |
+| `Ctrl + Opt + Shift + Arrows` | `Mod3 + Shift + Arrows` | Rektangel quarter tiling |
 | `Opt + <other>` | `Alt + <other>` | Real Linux Alt (`Opt+F4`, `Opt+Enter`, etc.) |
 
 ## Terminals (`Ptyxis`, `Alacritty`, `Ghostty`, `kitty`, `WezTerm`, `gnome-terminal`, `foot`, `konsole`)
