@@ -45,7 +45,7 @@ other hotkeys and switches.
 | `Cmd + Shift + 2` | `Ctrl + Shift + 2` | Global custom shortcut (Shotteri) |
 | `Cmd + Shift + 4` / `3` | `Print` / `Shift + Print` | GNOME screenshot UI / full screenshot |
 | `Shift + Cmd + <Rektangel key>` | `Mod3 + <key>` | Rektangel window tiling (`Arrows`, `Enter`, `Space`, `.`, `-`, `+`, `BackSpace`) |
-| `Ctrl + Shift + Cmd + Arrows` | `Mod3 + Shift + Arrows` | Rektangel quarter tiling |
+| `Shift + Cmd + Å / ¨ / Ä / '` or `Ctrl + Shift + Cmd + Arrows` | `Mod3 + Shift + Arrows` | Rektangel quarter tiling (top-left, top-right, bottom-left, bottom-right) |
 | `Cmd + 1..9` | `Alt + 1..9` (Firefox) / `Ctrl + 1..9` (other) | Switch browser/editor tabs |
 
 ### Control (physical Left Ctrl) - macOS Cocoa / Emacs editing

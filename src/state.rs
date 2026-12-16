@@ -893,6 +893,34 @@ impl Remapper {
                     key: c,
                 };
             }
+            KEY_LEFTBRACE if shift => {
+                // Rektangel top-left (<Mod3><Shift>Left) on Finnish Shift + Cmd + Å.
+                return Action::Chord {
+                    mods: VirtMods::hyper_shift(),
+                    key: KEY_LEFT,
+                };
+            }
+            KEY_RIGHTBRACE if shift => {
+                // Rektangel top-right (<Mod3><Shift>Up) on Finnish Shift + Cmd + ¨.
+                return Action::Chord {
+                    mods: VirtMods::hyper_shift(),
+                    key: KEY_UP,
+                };
+            }
+            KEY_APOSTROPHE if shift => {
+                // Rektangel bottom-left (<Mod3><Shift>Down) on Finnish Shift + Cmd + Ä.
+                return Action::Chord {
+                    mods: VirtMods::hyper_shift(),
+                    key: KEY_DOWN,
+                };
+            }
+            KEY_BACKSLASH if shift => {
+                // Rektangel bottom-right (<Mod3><Shift>Right) on Finnish Shift + Cmd + '.
+                return Action::Chord {
+                    mods: VirtMods::hyper_shift(),
+                    key: KEY_RIGHT,
+                };
+            }
             KEY_H | KEY_M if !shift => {
                 // Hide / minimize window (GNOME minimize = <Super>h).
                 return Action::Chord {
@@ -1009,7 +1037,7 @@ impl Remapper {
                 mods: VirtMods::ctrl_shift(),
                 key: KEY_PAGEDOWN,
             },
-            // US layout Cmd+[ / Cmd+] (focus prev/next pane) and Cmd+Shift+[ / ] (prev/next tab)
+            // US layout Cmd+[ / Cmd+] (focus prev/next pane)
             KEY_LEFTBRACE if !shift => Action::Chord {
                 mods: VirtMods::ctrl_alt(),
                 key: KEY_8,
@@ -1017,14 +1045,6 @@ impl Remapper {
             KEY_RIGHTBRACE if !shift => Action::Chord {
                 mods: VirtMods::ctrl_alt(),
                 key: KEY_9,
-            },
-            KEY_LEFTBRACE if shift => Action::Chord {
-                mods: VirtMods::ctrl(),
-                key: KEY_PAGEUP,
-            },
-            KEY_RIGHTBRACE if shift => Action::Chord {
-                mods: VirtMods::ctrl(),
-                key: KEY_PAGEDOWN,
             },
             // Select tab 1..8 and last tab (Cmd+9)
             c if !shift && is_digit_1_to_9(c) => Action::Chord {
@@ -1304,8 +1324,6 @@ fn is_rektangel_key(code: u16) -> bool {
             | KEY_MINUS
             | KEY_SLASH
             | KEY_EQUAL
-            | KEY_APOSTROPHE
-            | KEY_BACKSLASH
             | KEY_BACKSPACE
     )
 }
@@ -2052,6 +2070,33 @@ mod tests {
                         (KEY_LEFTCTRL, 1),
                         (KEY_LEFTSHIFT, 1),
                     ]
+                );
+                let _ = r.handle_key(app, KEY_LEFTALT, 0);
+                let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
+                assert_eq!(r.virt, VirtMods::EMPTY);
+            }
+        }
+
+        // Shift + Cmd + Finnish corner block (Å / ¨ / Ä / ') -> <Hyper><Shift>Arrows.
+        for app in [AppKind::Gui, AppKind::Kukka, AppKind::Terminal] {
+            for (key, arrow) in [
+                (KEY_LEFTBRACE, KEY_LEFT),
+                (KEY_RIGHTBRACE, KEY_UP),
+                (KEY_APOSTROPHE, KEY_DOWN),
+                (KEY_BACKSLASH, KEY_RIGHT),
+            ] {
+                let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
+                let _ = r.handle_key(app, KEY_LEFTALT, 1);
+                let down = r.handle_key(app, key, 1);
+                assert_eq!(
+                    pressed_pairs(&down),
+                    vec![(KEY_LEFTCTRL, 0), (KEY_CAPSLOCK, 1), (arrow, 1)]
+                );
+                assert!(r.virt.capslock && r.virt.lshift && !r.virt.lctrl);
+                let up = r.handle_key(app, key, 0);
+                assert_eq!(
+                    pressed_pairs(&up),
+                    vec![(arrow, 0), (KEY_CAPSLOCK, 0), (KEY_LEFTCTRL, 1)]
                 );
                 let _ = r.handle_key(app, KEY_LEFTALT, 0);
                 let _ = r.handle_key(app, KEY_LEFTSHIFT, 0);
