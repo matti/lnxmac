@@ -84,7 +84,7 @@ other hotkeys and switches.
 - `Opt + Left / Right` -> `Alt + b / f` (word movement in bash/zsh/fish/readline)
 - `Opt + Backspace` -> `Alt + Backspace` (delete word)
 
-## PyTTY (`com.perkelelabs.PyTTY`) - full iTerm2 shortcuts
+## PyTTY (`com.perkelelabs.PyTTY`, legacy `dev.kukka.Kukka`) - full iTerm2 shortcuts
 
 Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps directly to PyTTY's Linux shortcuts (and matching `[keybindings]` in `~/.config/pytty/config.toml` where GNOME steals defaults or Linux has no default):
 

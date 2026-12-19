@@ -33,7 +33,13 @@ impl AppKind {
             return Self::Gui;
         }
 
-        if lower == "pytty" || lower == "com.perkelelabs.pytty" || lower.contains("com.perkelelabs.pytty") {
+        if lower == "pytty"
+            || lower == "com.perkelelabs.pytty"
+            || lower.contains("com.perkelelabs.pytty")
+            || lower == "kukka"
+            || lower == "dev.kukka.kukka"
+            || lower.contains("dev.kukka.kukka")
+        {
             return Self::Pytty;
         }
 
@@ -124,6 +130,8 @@ mod tests {
             AppKind::Pytty
         );
         assert_eq!(AppKind::from_wm_class("pytty"), AppKind::Pytty);
+        assert_eq!(AppKind::from_wm_class("dev.kukka.Kukka"), AppKind::Pytty);
+        assert_eq!(AppKind::from_wm_class("kukka"), AppKind::Pytty);
         assert!(AppKind::Pytty.is_terminal());
         assert!(AppKind::Pytty.passthrough_ctrl());
         assert_eq!(AppKind::from_wm_class("kitty"), AppKind::Terminal);
