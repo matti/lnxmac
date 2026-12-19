@@ -12,8 +12,8 @@ pub enum AppKind {
     Firefox = 2,
     /// Emacs: physical Ctrl passes through untouched; Cmd still does copy/paste/window ops.
     Emacs = 3,
-    /// Kukka terminal: physical Ctrl passes through untouched; full iTerm2 Cmd shortcuts.
-    Kukka = 4,
+    /// Pytty terminal: physical Ctrl passes through untouched; full iTerm2 Cmd shortcuts.
+    Pytty = 4,
 }
 
 impl AppKind {
@@ -22,7 +22,7 @@ impl AppKind {
             1 => Self::Terminal,
             2 => Self::Firefox,
             3 => Self::Emacs,
-            4 => Self::Kukka,
+            4 => Self::Pytty,
             _ => Self::Gui,
         }
     }
@@ -33,8 +33,8 @@ impl AppKind {
             return Self::Gui;
         }
 
-        if lower == "kukka" || lower == "dev.kukka.kukka" || lower.contains("dev.kukka.kukka") {
-            return Self::Kukka;
+        if lower == "pytty" || lower == "com.perkelelabs.pytty" || lower.contains("com.perkelelabs.pytty") {
+            return Self::Pytty;
         }
 
         if TERMINAL_PATTERNS
@@ -59,12 +59,12 @@ impl AppKind {
     }
 
     pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Terminal | Self::Kukka)
+        matches!(self, Self::Terminal | Self::Pytty)
     }
 
     /// True when physical Control keys should pass straight through instead of Cocoa/Emacs remapping.
     pub fn passthrough_ctrl(self) -> bool {
-        matches!(self, Self::Terminal | Self::Kukka | Self::Emacs)
+        matches!(self, Self::Terminal | Self::Pytty | Self::Emacs)
     }
 }
 
@@ -119,10 +119,13 @@ mod tests {
             AppKind::from_wm_class("com.mitchellh.ghostty"),
             AppKind::Terminal
         );
-        assert_eq!(AppKind::from_wm_class("dev.kukka.Kukka"), AppKind::Kukka);
-        assert_eq!(AppKind::from_wm_class("kukka"), AppKind::Kukka);
-        assert!(AppKind::Kukka.is_terminal());
-        assert!(AppKind::Kukka.passthrough_ctrl());
+        assert_eq!(
+            AppKind::from_wm_class("com.perkelelabs.PyTTY"),
+            AppKind::Pytty
+        );
+        assert_eq!(AppKind::from_wm_class("pytty"), AppKind::Pytty);
+        assert!(AppKind::Pytty.is_terminal());
+        assert!(AppKind::Pytty.passthrough_ctrl());
         assert_eq!(AppKind::from_wm_class("kitty"), AppKind::Terminal);
     }
 

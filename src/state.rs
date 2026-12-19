@@ -702,7 +702,7 @@ impl Remapper {
             }
         }
 
-        // Option + Cmd (LeftMeta + LeftAlt) combos (DevTools, browser tab nav, Kukka pane nav).
+        // Option + Cmd (LeftMeta + LeftAlt) combos (DevTools, browser tab nav, PyTTY pane nav).
         if self.phys_lmeta && self.phys_lalt && !self.phys_lctrl {
             return self.resolve_opt_cmd(app, code, shift);
         }
@@ -723,9 +723,9 @@ impl Remapper {
             };
         }
 
-        // Ctrl + Cmd (LeftCtrl + LeftAlt) combos in Kukka (pane resize, equalize, fullscreen).
-        if self.phys_lctrl && self.phys_lalt && !self.phys_lmeta && app == AppKind::Kukka {
-            return self.resolve_ctrl_cmd_kukka(code, shift);
+        // Ctrl + Cmd (LeftCtrl + LeftAlt) combos in PyTTY (pane resize, equalize, fullscreen).
+        if self.phys_lctrl && self.phys_lalt && !self.phys_lmeta && app == AppKind::Pytty {
+            return self.resolve_ctrl_cmd_pytty(code, shift);
         }
 
         // Cmd (LeftAlt) combos.
@@ -751,8 +751,8 @@ impl Remapper {
     }
 
     fn resolve_opt_cmd(&self, app: AppKind, code: u16, shift: bool) -> Action {
-        if app == AppKind::Kukka {
-            return self.resolve_opt_cmd_kukka(code, shift);
+        if app == AppKind::Pytty {
+            return self.resolve_opt_cmd_pytty(code, shift);
         }
 
         match code {
@@ -797,7 +797,7 @@ impl Remapper {
         }
     }
 
-    fn resolve_opt_cmd_kukka(&self, code: u16, shift: bool) -> Action {
+    fn resolve_opt_cmd_pytty(&self, code: u16, shift: bool) -> Action {
         match code {
             // Directional pane focus (iTerm2 Cmd+Opt+Arrows; GNOME steals Ctrl+Alt+Arrows)
             KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if !shift => Action::Chord {
@@ -809,12 +809,12 @@ impl Remapper {
                 mods: VirtMods::ctrl_shift(),
                 key: KEY_Q,
             },
-            // Pin pane (kukka Cmd+Opt+P)
+            // Pin pane (pytty Cmd+Opt+P)
             KEY_P if !shift => Action::Chord {
                 mods: VirtMods::ctrl_shift_alt(),
                 key: KEY_P,
             },
-            // Open config file (kukka Cmd+Opt+,)
+            // Open config file (pytty Cmd+Opt+,)
             KEY_COMMA if !shift => Action::Chord {
                 mods: VirtMods::ctrl_alt(),
                 key: KEY_COMMA,
@@ -841,9 +841,9 @@ impl Remapper {
         }
     }
 
-    fn resolve_ctrl_cmd_kukka(&self, code: u16, shift: bool) -> Action {
+    fn resolve_ctrl_cmd_pytty(&self, code: u16, shift: bool) -> Action {
         match code {
-            // Resize pane (iTerm2 Cmd+Ctrl+Arrows -> kukka LINUX_DEFAULTS Ctrl+Super+Arrows)
+            // Resize pane (iTerm2 Cmd+Ctrl+Arrows -> pytty LINUX_DEFAULTS Ctrl+Super+Arrows)
             KEY_LEFT | KEY_RIGHT | KEY_UP | KEY_DOWN if !shift => Action::Chord {
                 mods: VirtMods::ctrl_super(),
                 key: code,
@@ -872,7 +872,7 @@ impl Remapper {
             KEY_TAB | KEY_GRAVE => return Action::Switcher { key: code },
             KEY_SPACE if !shift => {
                 // Petlauncher is bound to <Control><Alt>space on GNOME so apps with Alt-tap menu
-                // bars (e.g. Kukka, Firefox) never see a bare Alt tap when Mutter consumes Space
+                // bars (e.g. PyTTY, Firefox) never see a bare Alt tap when Mutter consumes Space
                 // asynchronously.
                 return Action::Chord {
                     mods: VirtMods::ctrl_alt(),
@@ -944,8 +944,8 @@ impl Remapper {
             _ => {}
         }
 
-        if app == AppKind::Kukka {
-            return self.resolve_cmd_kukka(code, shift);
+        if app == AppKind::Pytty {
+            return self.resolve_cmd_pytty(code, shift);
         }
 
         if app.is_terminal() {
@@ -992,9 +992,9 @@ impl Remapper {
         }
     }
 
-    fn resolve_cmd_kukka(&self, code: u16, shift: bool) -> Action {
+    fn resolve_cmd_pytty(&self, code: u16, shift: bool) -> Action {
         match code {
-            // Splits (iTerm2 Cmd+D / Cmd+Shift+D -> kukka LINUX_DEFAULTS Super+D / Super+Shift+D)
+            // Splits (iTerm2 Cmd+D / Cmd+Shift+D -> pytty LINUX_DEFAULTS Super+D / Super+Shift+D)
             KEY_D if !shift => Action::Chord {
                 mods: VirtMods::super_key(),
                 key: KEY_D,
@@ -1010,12 +1010,12 @@ impl Remapper {
                     key: code,
                 }
             }
-            // Quit (Cmd+Q -> Super+Q in kukka config)
+            // Quit (Cmd+Q -> Super+Q in pytty config)
             KEY_Q if !shift => Action::Chord {
                 mods: VirtMods::super_key(),
                 key: KEY_Q,
             },
-            // Cmd+Shift+<key> actions bound in kukka config (no Linux default)
+            // Cmd+Shift+<key> actions bound in pytty config (no Linux default)
             KEY_T | KEY_W | KEY_A | KEY_E if shift => Action::Chord {
                 mods: VirtMods::super_shift(),
                 key: code,
@@ -1130,7 +1130,7 @@ impl Remapper {
                 key: KEY_7,
             },
             // Pass unmapped Cmd+Shift+<key> through as Ctrl+Shift+<key> so any
-            // global GNOME shortcut works identically in Kukka and GUI apps.
+            // global GNOME shortcut works identically in PyTTY and GUI apps.
             _ if shift => Action::Chord {
                 mods: VirtMods::ctrl().with_shift(self.phys_lshift, self.phys_rshift),
                 key: code,
@@ -1488,23 +1488,23 @@ mod tests {
         input(&mut r, 550, KEY_LEFTMETA, 0);
         input(&mut r, 560, KEY_LEFTCTRL, 0);
 
-        // Cmd+Ctrl+F in Kukka still emits F11 immediately.
+        // Cmd+Ctrl+F in PyTTY still emits F11 immediately.
         r.handle_input(
-            AppKind::Kukka,
+            AppKind::Pytty,
             InputSource::Keyboard,
             KEY_LEFTALT,
             1,
             at(600),
         );
         r.handle_input(
-            AppKind::Kukka,
+            AppKind::Pytty,
             InputSource::Keyboard,
             KEY_LEFTCTRL,
             1,
             at(610),
         );
         assert_eq!(
-            r.handle_input(AppKind::Kukka, InputSource::Keyboard, KEY_F, 1, at(620)),
+            r.handle_input(AppKind::Pytty, InputSource::Keyboard, KEY_F, 1, at(620)),
             (
                 vec![KeyOut::release(KEY_LEFTCTRL), KeyOut::press(KEY_F11)],
                 None
@@ -1862,127 +1862,127 @@ mod tests {
     }
 
     #[test]
-    fn kukka_cmd_d_and_cmd_shift_d_split_right_and_down() {
+    fn pytty_cmd_d_and_cmd_shift_d_split_right_and_down() {
         let mut r = Remapper::new();
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1);
 
         // Cmd+D -> Super+D (Split Right)
-        let d_down = r.handle_key(AppKind::Kukka, KEY_D, 1);
+        let d_down = r.handle_key(AppKind::Pytty, KEY_D, 1);
         assert_eq!(
             pressed_pairs(&d_down),
             vec![(KEY_LEFTCTRL, 0), (KEY_LEFTMETA, 1), (KEY_D, 1)]
         );
-        let d_up = r.handle_key(AppKind::Kukka, KEY_D, 0);
+        let d_up = r.handle_key(AppKind::Pytty, KEY_D, 0);
         assert_eq!(
             pressed_pairs(&d_up),
             vec![(KEY_D, 0), (KEY_LEFTMETA, 0), (KEY_LEFTCTRL, 1)]
         );
 
         // Cmd+Shift+D -> Super+Shift+D (Split Down)
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 1);
-        let sd_down = r.handle_key(AppKind::Kukka, KEY_D, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 1);
+        let sd_down = r.handle_key(AppKind::Pytty, KEY_D, 1);
         assert_eq!(
             pressed_pairs(&sd_down),
             vec![(KEY_LEFTCTRL, 0), (KEY_LEFTMETA, 1), (KEY_D, 1)]
         );
-        let sd_up = r.handle_key(AppKind::Kukka, KEY_D, 0);
+        let sd_up = r.handle_key(AppKind::Pytty, KEY_D, 0);
         assert_eq!(
             pressed_pairs(&sd_up),
             vec![(KEY_D, 0), (KEY_LEFTMETA, 0), (KEY_LEFTCTRL, 1)]
         );
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
     }
 
     #[test]
-    fn kukka_iterm2_pane_tab_and_utility_shortcuts() {
+    fn pytty_iterm2_pane_tab_and_utility_shortcuts() {
         let mut r = Remapper::new();
 
         // Cmd+K -> Ctrl+Shift+K (ClearScrollback, not Ctrl+L)
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 1);
-        let k_down = r.handle_key(AppKind::Kukka, KEY_K, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1);
+        let k_down = r.handle_key(AppKind::Pytty, KEY_K, 1);
         assert_eq!(pressed_pairs(&k_down), vec![(KEY_LEFTSHIFT, 1), (KEY_K, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_K, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_K, 0);
 
         // Cmd+Right -> Ctrl+PageDown (NextTab)
-        let right_down = r.handle_key(AppKind::Kukka, KEY_RIGHT, 1);
+        let right_down = r.handle_key(AppKind::Pytty, KEY_RIGHT, 1);
         assert_eq!(pressed_pairs(&right_down), vec![(KEY_PAGEDOWN, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_RIGHT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_RIGHT, 0);
 
         // Cmd+G -> F3 (FindNext)
-        let g_down = r.handle_key(AppKind::Kukka, KEY_G, 1);
+        let g_down = r.handle_key(AppKind::Pytty, KEY_G, 1);
         assert_eq!(pressed_pairs(&g_down), vec![(KEY_LEFTCTRL, 0), (KEY_F3, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_G, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_G, 0);
 
         // Cmd+Shift+T -> Super+Shift+T (NewTabAtStart)
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 1);
-        let tab_down = r.handle_key(AppKind::Kukka, KEY_T, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 1);
+        let tab_down = r.handle_key(AppKind::Pytty, KEY_T, 1);
         assert_eq!(
             pressed_pairs(&tab_down),
             vec![(KEY_LEFTCTRL, 0), (KEY_LEFTMETA, 1), (KEY_T, 1)]
         );
-        let _ = r.handle_key(AppKind::Kukka, KEY_T, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_T, 0);
 
         // Cmd+Shift+, -> Ctrl+Shift+, (ReloadConfig)
-        let reload_down = r.handle_key(AppKind::Kukka, KEY_COMMA, 1);
+        let reload_down = r.handle_key(AppKind::Pytty, KEY_COMMA, 1);
         assert_eq!(pressed_pairs(&reload_down), vec![(KEY_COMMA, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_COMMA, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_COMMA, 0);
 
         // Cmd+Shift+I -> Ctrl+Shift+I (BroadcastToggle)
-        let bc_down = r.handle_key(AppKind::Kukka, KEY_I, 1);
+        let bc_down = r.handle_key(AppKind::Pytty, KEY_I, 1);
         assert_eq!(pressed_pairs(&bc_down), vec![(KEY_I, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_I, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_I, 0);
 
         // Cmd+Shift+C -> Ctrl+Shift+L (CopyLastCommand)
-        let copy_last = r.handle_key(AppKind::Kukka, KEY_C, 1);
+        let copy_last = r.handle_key(AppKind::Pytty, KEY_C, 1);
         assert_eq!(pressed_pairs(&copy_last), vec![(KEY_L, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_C, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_C, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 0);
 
         // Cmd+Opt+Left -> Ctrl+Shift+Super+Left (FocusPane Left)
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTMETA, 1);
-        let focus_down = r.handle_key(AppKind::Kukka, KEY_LEFT, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTMETA, 1);
+        let focus_down = r.handle_key(AppKind::Pytty, KEY_LEFT, 1);
         assert_eq!(
             pressed_pairs(&focus_down),
             vec![(KEY_LEFTMETA, 1), (KEY_LEFTSHIFT, 1), (KEY_LEFT, 1)]
         );
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFT, 0);
 
         // Cmd+Opt+9 (Finnish Cmd+]) -> Ctrl+Alt+9 (FocusNextPane)
-        let next_pane = r.handle_key(AppKind::Kukka, KEY_9, 1);
+        let next_pane = r.handle_key(AppKind::Pytty, KEY_9, 1);
         assert_eq!(
             pressed_pairs(&next_pane),
             vec![(KEY_LEFTALT, 1), (KEY_9, 1)]
         );
-        let _ = r.handle_key(AppKind::Kukka, KEY_9, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTMETA, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_9, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTMETA, 0);
 
         // Cmd+Ctrl+Right -> Ctrl+Super+Right (ResizePane Right)
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 1);
-        let resize = r.handle_key(AppKind::Kukka, KEY_RIGHT, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 1);
+        let resize = r.handle_key(AppKind::Pytty, KEY_RIGHT, 1);
         assert_eq!(
             pressed_pairs(&resize),
             vec![(KEY_LEFTMETA, 1), (KEY_RIGHT, 1)]
         );
-        let _ = r.handle_key(AppKind::Kukka, KEY_RIGHT, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_RIGHT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 0);
 
         // Unmapped Cmd+Z and Cmd+X stay safely swallowed
-        assert!(r.handle_key(AppKind::Kukka, KEY_Z, 1).is_empty());
-        let _ = r.handle_key(AppKind::Kukka, KEY_Z, 0);
-        assert!(r.handle_key(AppKind::Kukka, KEY_X, 1).is_empty());
-        let _ = r.handle_key(AppKind::Kukka, KEY_X, 0);
+        assert!(r.handle_key(AppKind::Pytty, KEY_Z, 1).is_empty());
+        let _ = r.handle_key(AppKind::Pytty, KEY_Z, 0);
+        assert!(r.handle_key(AppKind::Pytty, KEY_X, 1).is_empty());
+        let _ = r.handle_key(AppKind::Pytty, KEY_X, 0);
 
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
 
         // Physical Ctrl+D still passes straight through to the shell
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 1);
-        let ctrl_d = r.handle_key(AppKind::Kukka, KEY_D, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 1);
+        let ctrl_d = r.handle_key(AppKind::Pytty, KEY_D, 1);
         assert_eq!(pressed_pairs(&ctrl_d), vec![(KEY_D, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_D, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_D, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
     }
 
@@ -1992,7 +1992,7 @@ mod tests {
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
-            AppKind::Kukka,
+            AppKind::Pytty,
         ] {
             for key in [KEY_1, KEY_2, KEY_R] {
                 let mut r = Remapper::new();
@@ -2016,7 +2016,7 @@ mod tests {
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
-            AppKind::Kukka,
+            AppKind::Pytty,
             AppKind::Emacs,
         ] {
             let mut r = Remapper::new();
@@ -2047,7 +2047,7 @@ mod tests {
         assert!(r.handle_key(AppKind::Gui, KEY_CAPSLOCK, 0).is_empty());
         assert_eq!(r.virt, VirtMods::EMPTY);
 
-        for app in [AppKind::Gui, AppKind::Kukka, AppKind::Terminal] {
+        for app in [AppKind::Gui, AppKind::Pytty, AppKind::Terminal] {
             for key in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_ENTER, KEY_SPACE] {
                 let _ = r.handle_key(app, KEY_LEFTSHIFT, 1);
                 let _ = r.handle_key(app, KEY_LEFTALT, 1);
@@ -2078,7 +2078,7 @@ mod tests {
         }
 
         // Shift + Cmd + Finnish corner block (Å / ¨ / Ä / ') -> <Hyper><Shift>Arrows.
-        for app in [AppKind::Gui, AppKind::Kukka, AppKind::Terminal] {
+        for app in [AppKind::Gui, AppKind::Pytty, AppKind::Terminal] {
             for (key, arrow) in [
                 (KEY_LEFTBRACE, KEY_LEFT),
                 (KEY_RIGHTBRACE, KEY_UP),
@@ -2159,7 +2159,7 @@ mod tests {
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
-            AppKind::Kukka,
+            AppKind::Pytty,
             AppKind::Emacs,
         ] {
             let mut r = Remapper::new();
@@ -2197,7 +2197,7 @@ mod tests {
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
-            AppKind::Kukka,
+            AppKind::Pytty,
             AppKind::Emacs,
         ] {
             let mut r = Remapper::new();
@@ -2224,8 +2224,8 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_alt_f_keys_jump_directly_to_vt_even_in_kukka() {
-        for app in [AppKind::Gui, AppKind::Kukka, AppKind::Terminal] {
+    fn ctrl_alt_f_keys_jump_directly_to_vt_even_in_pytty() {
+        for app in [AppKind::Gui, AppKind::Pytty, AppKind::Terminal] {
             let mut r = Remapper::new();
             let _ = r.handle_key(app, KEY_LEFTCTRL, 1);
             let _ = r.handle_key(app, KEY_LEFTMETA, 1); // physical Alt keycap
@@ -2252,7 +2252,7 @@ mod tests {
             AppKind::Gui,
             AppKind::Firefox,
             AppKind::Terminal,
-            AppKind::Kukka,
+            AppKind::Pytty,
             AppKind::Emacs,
         ] {
             for ctrl_key in [KEY_LEFTCTRL, KEY_RIGHTCTRL] {
@@ -2282,20 +2282,20 @@ mod tests {
 
         // Ctrl+Shift+Up/Down and Cmd+Ctrl+Up/Down must NOT trigger VT surface/return.
         let mut r = Remapper::new();
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 1);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 1);
-        let _ = r.handle_key(AppKind::Kukka, KEY_UP, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_UP, 1);
         assert_eq!(r.take_vt_command(), None);
-        let _ = r.handle_key(AppKind::Kukka, KEY_UP, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTSHIFT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_UP, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 0);
 
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 1); // Cmd+Ctrl+Up (Kukka resize)
-        let resize = r.handle_key(AppKind::Kukka, KEY_UP, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1); // Cmd+Ctrl+Up (PyTTY resize)
+        let resize = r.handle_key(AppKind::Pytty, KEY_UP, 1);
         assert_eq!(r.take_vt_command(), None);
         assert_eq!(pressed_pairs(&resize), vec![(KEY_LEFTMETA, 1), (KEY_UP, 1)]);
-        let _ = r.handle_key(AppKind::Kukka, KEY_UP, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTALT, 0);
-        let _ = r.handle_key(AppKind::Kukka, KEY_LEFTCTRL, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_UP, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
     }
 }

@@ -84,11 +84,11 @@ other hotkeys and switches.
 - `Opt + Left / Right` -> `Alt + b / f` (word movement in bash/zsh/fish/readline)
 - `Opt + Backspace` -> `Alt + Backspace` (delete word)
 
-## Kukka (`dev.kukka.Kukka`) - full iTerm2 shortcuts
+## PyTTY (`com.perkelelabs.PyTTY`) - full iTerm2 shortcuts
 
-Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps directly to Kukka's Linux shortcuts (and matching `[keybindings]` in `~/.config/kukka/config.toml` where GNOME steals defaults or Linux has no default):
+Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps directly to PyTTY's Linux shortcuts (and matching `[keybindings]` in `~/.config/pytty/config.toml` where GNOME steals defaults or Linux has no default):
 
-| Physical | Output | Kukka action |
+| Physical | Output | PyTTY action |
 |---|---|---|
 | `Cmd + D` / `Cmd + Shift + D` | `Super + D` / `Super + Shift + D` | Split right / Split down |
 | `Cmd + N` / `Cmd + T` / `Cmd + Shift + T` | `Ctrl + Shift + N` / `T` / `Super + Shift + T` | New window / New tab / New tab at start |
