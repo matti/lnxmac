@@ -191,6 +191,17 @@ fn run_shortcut(action: TapAction, at: SystemTime) {
                 "/io/github/matti/Lnxmaster",
                 "io.github.matti.Lnxmaster.SummonWindow",
             ),
+            TapAction::ScreenWtf => {
+                let at_ms = at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64)
+                    .to_string();
+                Command::new("screenwtf")
+                    .args(["mark", "--source", "f7-double-tap", "--at-ms", &at_ms])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .status()
+            }
         };
         match result {
             Ok(status) if status.success() => {}

@@ -20,10 +20,17 @@ Extra Buttons F11 hotkeys `KEY_KEYBOARD`, `KEY_HANGUP_PHONE`, `KEY_LINK_PHONE`,
 `KEY_FN_F11`). A single F11 tap waits up to 350 ms; modified shortcuts such as `Shift+F11`
 and `Ctrl+Alt+F11` go through immediately.
 
+Press F7 or Fn+F7 twice less than 350 ms apart to send a display-glitch mark with the
+evdev press timestamp to `screenwtf mark --source f7-double-tap --at-ms <ms>` in the
+background (`screenwtf.service` then analyzes the incident and sends a local Maildir report).
+Either Fn mode works (`KEY_F7` on the keyboard or ThinkPad Extra Buttons display-switch
+hotkeys `KEY_SWITCHVIDEOMODE`, `KEY_DISPLAYTOGGLE`, `KEY_FN_F7`). A single F7 tap waits up
+to 350 ms; modified shortcuts such as `Shift+F7` and `Ctrl+Alt+F7` go through immediately.
+
 The star sends `KEY_BOOKMARKS` on `ThinkPad Extra Buttons`. The F9/screenshot hotkeys can
-also report `KEY_NOTIFICATION_CENTER` or `KEY_SELECTIVE_SCREENSHOT` there. lnxmac observes
-this device without grabbing it, so the desktop still receives these events and handles
-other hotkeys and switches.
+also report `KEY_NOTIFICATION_CENTER` or `KEY_SELECTIVE_SCREENSHOT` there. The F7/display
+hotkey can report `KEY_SWITCHVIDEOMODE`. lnxmac observes this device without grabbing it,
+so the desktop still receives these events and handles other hotkeys and switches.
 
 ## GUI applications (Firefox, Chromium, VS Code, GTK, Qt, Electron)
 

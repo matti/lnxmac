@@ -255,6 +255,7 @@ pub enum TapAction {
     Lock,
     FreezeWatch,
     SummonWindow,
+    ScreenWtf,
 }
 
 impl TapAction {
@@ -272,6 +273,10 @@ impl TapAction {
                 InputSource::ThinkPadButtons,
                 KEY_KEYBOARD | KEY_HANGUP_PHONE | KEY_LINK_PHONE | KEY_FN_F11,
             ) => Some(Self::SummonWindow),
+            (InputSource::Keyboard, KEY_F7)
+            | (InputSource::ThinkPadButtons, KEY_SWITCHVIDEOMODE | KEY_DISPLAYTOGGLE | KEY_FN_F7) => {
+                Some(Self::ScreenWtf)
+            }
             _ => None,
         }
     }
@@ -1346,6 +1351,9 @@ mod tests {
                 | KEY_HANGUP_PHONE
                 | KEY_LINK_PHONE
                 | KEY_FN_F11
+                | KEY_SWITCHVIDEOMODE
+                | KEY_DISPLAYTOGGLE
+                | KEY_FN_F7
         ) {
             InputSource::ThinkPadButtons
         } else {
@@ -1432,6 +1440,69 @@ mod tests {
                 vec![KeyOut::press(second), KeyOut::release(second)]
             );
         }
+    }
+
+    #[test]
+    fn double_f7_or_fn_f7_marks_screenwtf_without_replaying_f7() {
+        let keys = [KEY_F7, KEY_SWITCHVIDEOMODE, KEY_DISPLAYTOGGLE, KEY_FN_F7];
+        for first in keys {
+            for second in keys {
+                let mut r = Remapper::new();
+                assert_eq!(input(&mut r, 0, first, 1), (vec![], None));
+                assert_eq!(input(&mut r, 20, first, 2), (vec![], None));
+                assert_eq!(input(&mut r, 40, first, 0), (vec![], None));
+                assert_eq!(
+                    input(&mut r, 200, second, 1),
+                    (vec![], Some(TapAction::ScreenWtf))
+                );
+                assert_eq!(input(&mut r, 240, second, 0), (vec![], None));
+                assert!(r.expire_tap(at(700)).is_empty());
+                assert!(r.release_all().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn single_f7_is_replayed_and_modified_f7_is_immediate() {
+        let mut r = Remapper::new();
+        input(&mut r, 0, KEY_F7, 1);
+        input(&mut r, 40, KEY_F7, 0);
+        assert_eq!(
+            r.expire_tap(at(350)),
+            vec![KeyOut::press(KEY_F7), KeyOut::release(KEY_F7)]
+        );
+
+        // Next unrelated key replays a pending single F7 first.
+        input(&mut r, 400, KEY_F7, 1);
+        input(&mut r, 420, KEY_F7, 0);
+        assert_eq!(
+            input(&mut r, 450, KEY_A, 1),
+            (
+                vec![
+                    KeyOut::press(KEY_F7),
+                    KeyOut::release(KEY_F7),
+                    KeyOut::press(KEY_A)
+                ],
+                None
+            )
+        );
+        input(&mut r, 470, KEY_A, 0);
+
+        // Shift+F7 goes through immediately.
+        input(&mut r, 500, KEY_LEFTSHIFT, 1);
+        assert_eq!(
+            input(&mut r, 520, KEY_F7, 1),
+            (vec![KeyOut::press(KEY_F7)], None)
+        );
+        input(&mut r, 540, KEY_F7, 0);
+        input(&mut r, 560, KEY_LEFTSHIFT, 0);
+
+        // Ctrl+Alt+F7 switches VT immediately without entering tap hold.
+        input(&mut r, 600, KEY_LEFTCTRL, 1);
+        input(&mut r, 610, KEY_LEFTMETA, 1);
+        let (_, action) = input(&mut r, 620, KEY_F7, 1);
+        assert_eq!(action, None);
+        assert_eq!(r.take_vt_command(), Some(VtCommand::SwitchTo(7)));
     }
 
     #[test]
