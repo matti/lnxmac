@@ -110,7 +110,8 @@ Physical `Ctrl` and `Opt` behave identically to Terminals above. `Cmd` maps dire
 | `Cmd + C / V / A` / `Cmd + Shift + C` (or `L`) / `Cmd + Shift + A` | `Ctrl + Shift + C / V / A / L` / `Super + Shift + A` | Copy / Paste / Select all / Copy last command and output / Select last output |
 | `Cmd + F` / `Cmd + Shift + F` / `Cmd + G` / `Cmd + Shift + G` | `Ctrl + Shift + F` / `Ctrl + Shift + Alt + F` / `F3` / `Shift + F3` | Find / Find globally / Find next / Find previous |
 | `Cmd + K` | `Ctrl + Shift + K` | Clear scrollback |
-| `Cmd + Up / Down` / `Cmd + Shift + Up / Down` | `Ctrl + Shift + Up / Down` / `Ctrl + Shift + Z / X` | Scroll line / Jump to previous/next prompt |
+| `Cmd + Up / Down` / `Cmd + Shift + Up / Down` | `Super + Shift + U / J` / `Ctrl + Shift + Z / X` | Scroll line / Jump to previous/next prompt |
+| `Ctrl + Shift + Up / Down` | unchanged | Move tab to first / last (pytty config) |
 | `Cmd + PageUp / PageDown` / `Cmd + Home / End` | `Shift + PageUp / PageDown` / `Ctrl + Shift + Home / End` | Scroll page / top / bottom |
 | `Cmd + Shift + I` / `Cmd + Shift + E` / `Cmd + Shift + P` | `Ctrl + Shift + I` / `Super + Shift + E` / `Ctrl + Shift + P` | Broadcast / Timestamps / Command palette |
 | `Cmd + + / - / 0` | `Ctrl + + / - / 0` | Zoom in / out / reset |

@@ -1089,10 +1089,16 @@ impl Remapper {
                 mods: VirtMods::ctrl_shift(),
                 key: code,
             },
-            // Scroll line up / down (Cmd+Up / Cmd+Down) and jump prompt (Cmd+Shift+Up / Down)
-            KEY_UP | KEY_DOWN if !shift => Action::Chord {
-                mods: VirtMods::ctrl_shift(),
-                key: code,
+            // Scroll line up / down (Cmd+Up / Cmd+Down -> Super+Shift+U / J in pytty config, because
+            // physical Ctrl+Shift+Up / Down moves the tab to first / last there) and jump prompt
+            // (Cmd+Shift+Up / Down)
+            KEY_UP if !shift => Action::Chord {
+                mods: VirtMods::super_shift(),
+                key: KEY_U,
+            },
+            KEY_DOWN if !shift => Action::Chord {
+                mods: VirtMods::super_shift(),
+                key: KEY_J,
             },
             KEY_UP if shift => Action::Chord {
                 mods: VirtMods::ctrl_shift(),
@@ -2368,5 +2374,28 @@ mod tests {
         let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
         let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 0);
         assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn pytty_cmd_up_down_scroll_and_ctrl_shift_up_down_pass_through() {
+        for (arrow, letter) in [(KEY_UP, KEY_U), (KEY_DOWN, KEY_J)] {
+            let mut r = Remapper::new();
+            let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1);
+            let down = pressed_pairs(&r.handle_key(AppKind::Pytty, arrow, 1));
+            assert!(down.contains(&(KEY_LEFTMETA, 1)));
+            assert!(down.contains(&(KEY_LEFTSHIFT, 1)));
+            assert!(down.contains(&(letter, 1)));
+            assert!(!down.contains(&(arrow, 1)));
+            let _ = r.handle_key(AppKind::Pytty, arrow, 0);
+            let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
+            assert_eq!(r.virt, VirtMods::EMPTY);
+
+            // Physical Ctrl+Shift+Up/Down reaches PyTTY unchanged (move tab to first / last).
+            let _ = r.handle_key(AppKind::Pytty, KEY_LEFTCTRL, 1);
+            let _ = r.handle_key(AppKind::Pytty, KEY_LEFTSHIFT, 1);
+            assert_eq!(r.virt, VirtMods::ctrl_shift());
+            let down = r.handle_key(AppKind::Pytty, arrow, 1);
+            assert_eq!(pressed_pairs(&down), vec![(arrow, 1)]);
+        }
     }
 }
