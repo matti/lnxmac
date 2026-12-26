@@ -8,7 +8,6 @@
 //! No I/O or syscalls here so every chord, modifier release order, repeat, and
 //! application context can be exhaustively unit-tested.
 
-use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use crate::app::AppKind;
@@ -312,8 +311,8 @@ pub struct Remapper {
     switcher_active: bool,
     copilot_active: bool,
 
-    // Active non-modifier physical keys -> what we emitted for them
-    active: HashMap<u16, ActiveKey>,
+    // Active non-modifier physical keys -> what we emitted for them (in press order)
+    active: Vec<(u16, ActiveKey)>,
 
     // Pending VT switch requested by the latest key press
     pending_vt: Option<VtCommand>,
@@ -398,11 +397,35 @@ impl Remapper {
         }
     }
 
+    fn active_get(&self, code: u16) -> Option<&ActiveKey> {
+        self.active
+            .iter()
+            .find(|(c, _)| *c == code)
+            .map(|(_, ak)| ak)
+    }
+
+    fn active_insert(&mut self, code: u16, ak: ActiveKey) {
+        self.active.retain(|(c, _)| *c != code);
+        self.active.push((code, ak));
+    }
+
+    fn active_remove(&mut self, code: u16) -> Option<ActiveKey> {
+        let pos = self.active.iter().position(|(c, _)| *c == code)?;
+        Some(self.active.remove(pos).1)
+    }
+
+    fn active_chord_mods(&self) -> Option<VirtMods> {
+        self.active.iter().rev().find_map(|(_, ak)| match ak {
+            ActiveKey::Chord { mods, .. } => Some(*mods),
+            ActiveKey::Switcher { .. } | ActiveKey::Swallow => None,
+        })
+    }
+
     /// Release every currently pressed virtual key and modifier (used on shutdown).
     pub fn release_all(&mut self) -> Vec<KeyOut> {
         self.pending_tap = None;
         let mut out = Vec::new();
-        let keys: Vec<ActiveKey> = self.active.drain().map(|(_, v)| v).collect();
+        let keys: Vec<ActiveKey> = self.active.drain(..).map(|(_, v)| v).collect();
         for ak in keys {
             match ak {
                 ActiveKey::Chord { key, .. } | ActiveKey::Switcher { key } => {
@@ -580,7 +603,12 @@ impl Remapper {
             self.copilot_active = false;
         }
 
-        let target = self.resting_mods();
+        let target = if self.phys_lalt {
+            self.active_chord_mods()
+                .unwrap_or_else(|| self.resting_mods())
+        } else {
+            self.resting_mods()
+        };
         self.sync_mods(target, out);
     }
 
@@ -592,7 +620,7 @@ impl Remapper {
             self.copilot_active = true;
             let target = self.resting_mods();
             self.sync_mods(target, out);
-            self.active.insert(code, ActiveKey::Swallow);
+            self.active_insert(code, ActiveKey::Swallow);
             return;
         }
 
@@ -601,7 +629,7 @@ impl Remapper {
             Action::Chord { mods, key } => {
                 self.sync_mods(mods, out);
                 out.push(KeyOut::press(key));
-                self.active.insert(code, ActiveKey::Chord { mods, key });
+                self.active_insert(code, ActiveKey::Chord { mods, key });
             }
             Action::Sequence(steps) => {
                 for &(step_mods, step_key) in steps {
@@ -611,30 +639,30 @@ impl Remapper {
                 }
                 let rest = self.resting_mods();
                 self.sync_mods(rest, out);
-                self.active.insert(code, ActiveKey::Swallow);
+                self.active_insert(code, ActiveKey::Swallow);
             }
             Action::Switcher { key } => {
                 self.switcher_active = true;
                 let target = self.resting_mods();
                 self.sync_mods(target, out);
                 out.push(KeyOut::press(key));
-                self.active.insert(code, ActiveKey::Switcher { key });
+                self.active_insert(code, ActiveKey::Switcher { key });
             }
             Action::Vt(cmd) => {
                 // Release virtual modifiers cleanly before switching VTs so the outgoing
                 // session never sees stuck Ctrl/Alt keys.
                 self.sync_mods(VirtMods::EMPTY, out);
                 self.pending_vt = Some(cmd);
-                self.active.insert(code, ActiveKey::Swallow);
+                self.active_insert(code, ActiveKey::Swallow);
             }
             Action::Swallow => {
-                self.active.insert(code, ActiveKey::Swallow);
+                self.active_insert(code, ActiveKey::Swallow);
             }
         }
     }
 
     fn handle_key_repeat(&mut self, code: u16, out: &mut Vec<KeyOut>) {
-        let Some(ak) = self.active.get(&code).cloned() else {
+        let Some(ak) = self.active_get(code).cloned() else {
             return;
         };
         match ak {
@@ -652,14 +680,16 @@ impl Remapper {
     }
 
     fn handle_key_release(&mut self, code: u16, out: &mut Vec<KeyOut>) {
-        let Some(ak) = self.active.remove(&code) else {
+        let Some(ak) = self.active_remove(code) else {
             return;
         };
         match ak {
             ActiveKey::Chord { key, .. } => {
                 out.push(KeyOut::release(key));
-                let rest = self.resting_mods();
-                self.sync_mods(rest, out);
+                let target = self
+                    .active_chord_mods()
+                    .unwrap_or_else(|| self.resting_mods());
+                self.sync_mods(target, out);
             }
             ActiveKey::Switcher { key } => {
                 out.push(KeyOut::release(key));
@@ -2397,5 +2427,76 @@ mod tests {
             let down = r.handle_key(AppKind::Pytty, arrow, 1);
             assert_eq!(pressed_pairs(&down), vec![(arrow, 1)]);
         }
+    }
+
+    #[test]
+    fn pytty_releasing_earlier_key_while_holding_cmd_2_keeps_alt_not_ctrl() {
+        let mut r = Remapper::new();
+        // Press an earlier key (e.g. A), then press Cmd and 2 before releasing A.
+        let _ = r.handle_key(AppKind::Pytty, KEY_A, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1);
+        let d2 = r.handle_key(AppKind::Pytty, KEY_2, 1);
+        assert!(pressed_pairs(&d2).contains(&(KEY_LEFTALT, 1)));
+        assert!(pressed_pairs(&d2).contains(&(KEY_2, 1)));
+        assert_eq!(r.virt, VirtMods::alt());
+
+        // Releasing A while Cmd+2 is still held must keep Alt, never inject Ctrl.
+        let a_up = r.handle_key(AppKind::Pytty, KEY_A, 0);
+        assert_eq!(pressed_pairs(&a_up), vec![(KEY_A, 0)]);
+        assert_eq!(r.virt, VirtMods::alt());
+
+        // Repeat of 2 still uses Alt.
+        let rep = r.handle_key(AppKind::Pytty, KEY_2, 2);
+        assert_eq!(pressed_pairs(&rep), vec![(KEY_2, 2)]);
+        assert_eq!(r.virt, VirtMods::alt());
+
+        let _ = r.handle_key(AppKind::Pytty, KEY_2, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn pytty_rollover_2_before_cmd_does_not_inject_ctrl_while_2_held() {
+        let mut r = Remapper::new();
+        let d2 = r.handle_key(AppKind::Pytty, KEY_2, 1);
+        assert_eq!(pressed_pairs(&d2), vec![(KEY_2, 1)]);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+
+        // Pressing Cmd while plain 2 is still held must keep 2's chord mods (EMPTY), not Ctrl.
+        let cmd_down = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1);
+        assert!(cmd_down.is_empty());
+        assert_eq!(r.virt, VirtMods::EMPTY);
+
+        let _ = r.handle_key(AppKind::Pytty, KEY_2, 0);
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+    }
+
+    #[test]
+    fn pytty_modifier_transition_while_holding_cmd_2_keeps_alt_not_ctrl() {
+        let mut r = Remapper::new();
+        let _ = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 1);
+        let _ = r.handle_key(AppKind::Pytty, KEY_2, 1);
+        assert_eq!(r.virt, VirtMods::alt());
+
+        // Pressing/releasing another modifier while Cmd+2 is held keeps Alt, never injects Ctrl.
+        for modifier in [KEY_LEFTSHIFT, KEY_LEFTMETA, KEY_LEFTCTRL] {
+            let mod_down = r.handle_key(AppKind::Pytty, modifier, 1);
+            assert!(mod_down.is_empty());
+            assert_eq!(r.virt, VirtMods::alt());
+
+            let mod_up = r.handle_key(AppKind::Pytty, modifier, 0);
+            assert!(mod_up.is_empty());
+            assert_eq!(r.virt, VirtMods::alt());
+        }
+
+        // Releasing Cmd immediately drops Alt even if 2 is still held.
+        let cmd_up = r.handle_key(AppKind::Pytty, KEY_LEFTALT, 0);
+        assert_eq!(pressed_pairs(&cmd_up), vec![(KEY_LEFTALT, 0)]);
+        assert_eq!(r.virt, VirtMods::EMPTY);
+
+        let d2_up = r.handle_key(AppKind::Pytty, KEY_2, 0);
+        assert_eq!(pressed_pairs(&d2_up), vec![(KEY_2, 0)]);
+        assert_eq!(r.virt, VirtMods::EMPTY);
     }
 }
